@@ -62,6 +62,8 @@ describe('sprites.bin', () => {
         expect(Math.abs(g0[i]!.gx - f0[i]!.gx)).toBeLessThanOrEqual(1 / 48 + 1e-9);
         expect(Math.abs(g0[i]!.h - f0[i]!.h)).toBeLessThanOrEqual(1 / 72 + 1e-9);
         expect(g0[i]!.mat).toBe(f0[i]!.mat);
+        expect(Math.abs(g0[i]!.gz - f0[i]!.gz)).toBeLessThanOrEqual(0.7 / 72 + 1e-6); // gz คำนวณคืนจาก sy + 0.7h
+        expect(Math.hypot(g0[i]!.nx - f0[i]!.nx, g0[i]!.ny - f0[i]!.ny, g0[i]!.nz - f0[i]!.nz)).toBeLessThan(0.03); // octahedral 2 ไบต์
       }
     }
   });

@@ -13,10 +13,12 @@ export const GROUND = ['.', ',', '`', "'", ':', '·', '_', '~'];
 export const SOLID = ['∩', '▓', '▒', '░', '█', '†', '╫', '┼', '║', '^', '▲', '≡', 'o', 'Ψ', 'Y', '│', '╤', '[', ']', '▄', '▀'];
 /** ช่องพิเศษ: วงเบลอสำหรับเงา (ไม่ใช่ตัวอักษร) */
 export const BLOB = '\u0000blob';
+/** ช่องพิเศษ: สี่เหลี่ยมทึบเต็มช่อง (ฉากหลังทึบใต้ตัวละคร) */
+export const FULL = '\u0000full';
 
 /** ตัวเลขดาเมจ + กลิฟกระสุน/เขตเตือน */
 export const FX = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '>', '•', '◦', '!', 'x', '^', 'v', '<'];
-const ALL = [...new Set([...RAMP, ...GRASS, ...GROUND, ...SOLID, ...FX, 'A', 'B', 'C', BLOB])];
+const ALL = [...new Set([...RAMP, ...GRASS, ...GROUND, ...SOLID, ...FX, 'A', 'B', 'C', BLOB, FULL])];
 
 export interface Atlas {
   canvas: HTMLCanvasElement;
@@ -49,6 +51,7 @@ export function buildAtlas(fontFamily: string): Atlas {
       g.fillStyle = '#fff';
       return;
     }
+    if (ch === FULL) { g.fillRect(x, y, CELL_W, CELL_H); return; }
     g.save();
     g.beginPath();
     g.rect(x, y, CELL_W, CELL_H);

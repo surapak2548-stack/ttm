@@ -15,7 +15,7 @@ for (let iy = CHAR_GRID.rows - 1; iy >= 0; iy--) {
   let line = '';
   for (let ix = 0; ix < CHAR_GRID.cols; ix++) {
     const c = f.find((q) => q.ix === ix && q.iy === iy);
-    line += c ? '0123456789AB'[c.mat] : '.';
+    line += c ? '0123456789ABCDEFGHIJKLMN'[c.mat] : '.';
   }
   rows.push(line);
 }

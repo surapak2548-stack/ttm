@@ -38,6 +38,19 @@ const MATS: RGB[] = [
   hex('#9a5a3c'), // rust
   hex('#9fd8ff'), // glass (เลนส์เรืองแสง)
   hex('#d9d3c4'), // bone
+  // ตัวละครฉบับละเอียด (สีวัสดุ = albedo ก่อนลงแสงจันทร์)
+  hex('#b4483a'), // coat เสื้อโค้ตแดงเลือดหมู
+  hex('#8a3b33'), // mantle ผ้าคลุมไหล่ (เข้มกว่าเสื้อโค้ต)
+  hex('#e0cfae'), // shirt เสื้อเชิ้ตครีม
+  hex('#e0a83c'), // scarf ผ้าพันคอมัสตาร์ด
+  hex('#8a6448'), // leather หนัง (บูต เข็มขัด ถุงมือ)
+  hex('#dcd8d2'), // hair ผมสีเงิน
+  hex('#62656f'), // trousers กางเกงเทาเข้ม
+  hex('#93a05e'), // olive เสื้อกันฝนยางเขียวขี้ม้า
+  hex('#545c62'), // mask ยางหน้ากาก/บูตยาง
+  hex('#d8aa4c'), // brass ทองเหลือง
+  hex('#e2bb3e'), // glove ถุงมือยางเหลือง
+  hex('#7b5d45'), // hat หมวกหนัง
 ];
 
 export const PALETTES: Record<Palette['id'], Palette> = {

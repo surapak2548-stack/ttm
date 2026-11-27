@@ -3,7 +3,8 @@
 
 import { ANIMS, MAT, animOffset, cellScreen, type Anim, type Frame } from '../render/bake';
 import { GLYPH_FLOATS, SHADOW_FLOATS, type FrameParams, type GlyphBatch, type Light, type Renderer } from '../render/renderer';
-import { RAMP } from '../render/atlas';
+import { FULL, RAMP } from '../render/atlas';
+import { backingColor, shadeMicro } from '../render/charShade';
 import { luminance01 } from '../debug/contrast';
 import type { SpriteEntry } from '../render/spriteBin';
 import { propKey } from '../render/spriteSet';
@@ -33,6 +34,9 @@ interface Prop { o: Obstacle; ax: number; ay: number; sort: number; sprite: Spri
 
 /** กล่องกลิฟใหญ่กว่าระยะห่างเล็กน้อย ให้ผิวดูแน่นแบบลงเงาด้วยความหนาแน่นตัวอักษร */
 const GLYPH_OVERLAP = 1.35;
+/** ตัวละคร: ตัวอักษรใหญ่กว่าช่องมากขึ้น (เส้นหนา สว่าง) + สีเนื้อจาง FILL เต็มช่องใต้ตัวอักษร */
+const CHAR_GLYPH = 1.75;
+const FILL = 0.42;
 
 const SHOWCASE: Anim[] = ['idle', 'walk', 'run', 'roll', 'cast', 'hit', 'death'];
 
@@ -53,7 +57,7 @@ export class StressScene {
   actors: Actor[];
   props: Prop[];
   private ground!: GlyphBatch;
-  private world: GlyphBatch = { data: new Float32Array(24000 * GLYPH_FLOATS), count: 0 };
+  private world: GlyphBatch = { data: new Float32Array(40000 * GLYPH_FLOATS), count: 0 };
   private parts: GlyphBatch = { data: new Float32Array(2400 * GLYPH_FLOATS), count: 0 };
   private shadows = { data: new Float32Array(14000 * SHADOW_FLOATS), count: 0 };
   private propGlyphs!: GlyphBatch; private propSpans: { sort: number; start: number; count: number }[] = [];
@@ -61,6 +65,8 @@ export class StressScene {
   private pState: Float32Array;
   grassCount = 0;
   private G: (c: string) => number;
+  private tmpA: number[] = [0, 0, 0];
+  private tmpB: number[] = [0, 0, 0];
 
   constructor(private r: Renderer, private sprites: Map<string, SpriteEntry>) {
     this.G = (c) => r.atlas.id(c);
@@ -356,38 +362,34 @@ export class StressScene {
       sh.data[o] = x; sh.data[o + 1] = y; sh.data[o + 2] = r; sh.data[o + 3] = s; sh.count++;
     };
     pushShadow(a.x, a.y, 0.9, 1);
+    // ชั้น 1: ฉากหลังทึบเกือบดำ ใหญ่กว่าไมโครเซลล์ → บังหญ้าที่อยู่หลังตัว + เกิดเส้นขอบเข้มรอบตัว (อ่านรูปร่างออกแบบงานอ้างอิง)
+    const G = a.sprite.grid, full = this.G(FULL), bk = this.tmpA;
+    for (const c of cells) {
+      const { sx, sy } = cellScreen(G, c.ix, c.iy);
+      backingColor(P.mats[c.mat] ?? [0.5, 0.5, 0.5], bk);
+      this.glyph(this.world, a.x + sx, a.y + sy, G.pw * 1.7, G.ph * 1.5, full, 0, [bk[0]!, bk[1]!, bk[2]!, 1]);
+    }
+    // ชั้น 2: ไมโครกลิฟลงแสง — สีคงเฉดวัสดุ, ความหนาแน่นตัวอักษรตามความสว่าง
+    const env = { moon: md, moonCol: P.moonCol, ambient: P.ambient };
+    const col = this.tmpB;
     let lumSum = 0, lumN = 0;
     for (const c of cells) {
-      const { sx, sy } = cellScreen(a.sprite.grid, c.ix, c.iy);
+      const { sx, sy } = cellScreen(G, c.ix, c.iy);
       const wx = a.x + c.gx, wy = a.y + c.gz;
       if (c.mat === MAT.glow || c.mat === MAT.glass) {
         const e = c.mat === MAT.glass ? P.lens : emiss;
-        this.glyph(this.world, a.x + sx, a.y + sy, a.sprite.grid.pw * GLYPH_OVERLAP, a.sprite.grid.ph * GLYPH_OVERLAP, this.G(c.mat === MAT.glass ? 'o' : '@'), 0, [e[0] * 1.2, e[1] * 1.2, e[2] * 1.2, 1]);
+        this.glyph(this.world, a.x + sx, a.y + sy, G.pw * GLYPH_OVERLAP, G.ph * GLYPH_OVERLAP, this.G(c.mat === MAT.glass ? '@' : '#'), 0, [Math.min(1, e[0] * 1.3), Math.min(1, e[1] * 1.3), Math.min(1, e[2] * 1.3), 1]);
         continue;
       }
-      const ndl = Math.max(0, c.nx * md.x + c.ny * md.y + c.nz * md.z);
-      // ตัวละครต้องอ่านออกเหนือหญ้า (ด่าน B ≥ 4.5:1): แสงพื้น 0.5 + จันทร์ + ขอบสว่าง (rim) ด้านที่หันออกจากกล้อง
-      const rim = Math.max(0, 1 - Math.abs(c.nz)) * 0.35;
-      let lr = P.ambient[0] * (0.7 + ndl * 0.8 + rim), lg = P.ambient[1] * (0.7 + ndl * 0.8 + rim), lb = P.ambient[2] * (0.7 + ndl * 0.8 + rim);
-      let pl = 0; // แสงจุดที่ตกกระทบ (ใช้กำหนดความหนาแน่นตัวอักษร)
-      for (const l of lights) {
-        const dx = l.x - wx, dy = l.y - wy, dz = 1.2 - c.h;
-        const d = Math.hypot(dx, dy, dz);
-        if (d > l.r) continue;
-        const f = (1 - d / l.r) ** 2 * l.i;
-        const ndl2 = Math.max(0.15, (c.nx * dx + c.ny * dz + c.nz * dy) / (d || 1));
-        lr += l.col[0] * f * ndl2; lg += l.col[1] * f * ndl2; lb += l.col[2] * f * ndl2;
-        pl += f * ndl2;
-      }
-      const m = P.mats[c.mat] ?? [0.5, 0.5, 0.5];
-      // ความหนาแน่นตัวอักษร = ทิศแสง (จันทร์ + แสงจุด) → ด้านมืดเป็นตัวบาง ด้านสว่างเป็นตัวทึบ (สียังสว่างพอให้อ่านออก)
-      const L = Math.min(1, 0.55 + ndl * 0.45 + rim * 0.35 + pl * 0.6);
-      const g = this.G(RAMP[Math.min(RAMP.length - 1, 2 + Math.floor(L * (RAMP.length - 2.01)))]!);
-      const fl = a.flash > 0 ? 0.6 : 0; // แฟลชตอนโดนยิง
-      const col: [number, number, number, number] = [Math.min(1, m[0] * (0.95 + lr * 1.5) + fl), Math.min(1, m[1] * (0.95 + lg * 1.5) + fl * 0.4), Math.min(1, m[2] * (0.95 + lb * 1.5) + fl * 0.3), 1];
-      this.glyph(this.world, a.x + sx, a.y + sy, a.sprite.grid.pw * GLYPH_OVERLAP, a.sprite.grid.ph * GLYPH_OVERLAP, g, 0, col);
-      lumSum += luminance01(col[0], col[1], col[2]); lumN++;
-      if (fullShadow && c.h > 0.2 && (c.ix + c.iy) % 2 === 0) pushShadow(wx + sv.x * c.h, wy + sv.y * c.h, 0.36, 0.85);
+      const L = shadeMicro(c, P.mats[c.mat] ?? [0.5, 0.5, 0.5], env, lights, wx, wy, col);
+      const g = this.G(RAMP[Math.min(RAMP.length - 1, 4 + Math.round(L * 7))]!);
+      const fl = a.flash > 0 ? 0.55 : 0; // แฟลชตอนโดนยิง
+      const cc: [number, number, number, number] = [Math.min(1, col[0]! + fl), Math.min(1, col[1]! + fl * 0.45), Math.min(1, col[2]! + fl * 0.35), 1];
+      // สีเนื้อจางเต็มช่องใต้ตัวอักษร: ตัวไม่ดูโปร่ง/มืด แต่ยังเห็นลายตัวอักษรเป็นเนื้อผิว
+      this.glyph(this.world, a.x + sx, a.y + sy, G.pw, G.ph, full, 0, [cc[0] * FILL, cc[1] * FILL, cc[2] * FILL, 1]);
+      this.glyph(this.world, a.x + sx, a.y + sy, G.pw * CHAR_GLYPH, G.ph * CHAR_GLYPH, g, 0, cc);
+      lumSum += luminance01(cc[0], cc[1], cc[2]); lumN++;
+      if (fullShadow && c.h > 0.2 && (c.ix + c.iy) % 3 === 0) pushShadow(wx + sv.x * c.h, wy + sv.y * c.h, 0.3, 0.85);
     }
     a.glyphLum = lumN ? lumSum / lumN : 0;
     if (!fullShadow) pushShadow(a.x + sv.x * 1.6, a.y + sv.y * 1.6, 1.4, 0.8);

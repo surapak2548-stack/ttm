@@ -13,6 +13,8 @@ export const MICRO_H = 0.44;
 /** วัสดุ: สีพื้นอยู่ใน palette ฝั่งรัน */
 export const MAT = {
   cloth: 0, skin: 1, metal: 2, glow: 3, rubber: 4, sole: 5, stone: 6, moss: 7, wood: 8, rust: 9, glass: 10, bone: 11,
+  // วัสดุตัวละคร (ฉบับละเอียด): สีต่างกันชัดให้อ่านรูปร่างออกแม้ตัวเล็ก
+  coat: 12, mantle: 13, shirt: 14, scarf: 15, leather: 16, hair: 17, trousers: 18, olive: 19, mask: 20, brass: 21, glove: 22, hat: 23,
 } as const;
 export type Mat = (typeof MAT)[keyof typeof MAT];
 
@@ -26,8 +28,8 @@ export type Frame = MicroCell[];
 
 /** pw/ph = ระยะห่างไมโครเซลล์ (หน่วยโลก) ของสไปรต์นั้น */
 export interface Grid { x0: number; y0: number; cols: number; rows: number; pw: number; ph: number }
-/** กริดตัวละคร: x ∈ [-2.88, 2.88] (ปืนชี้ข้างยาว ~2.4), y จาก +1.0 ขึ้นไปถึง −6.96 (ลบ = ขึ้นบนจอ) */
-export const CHAR_GRID: Grid = { x0: -2.88, y0: 1.0, cols: 37, rows: 38, pw: 0.16, ph: 0.215 };
+/** กริดตัวละคร: x ∈ [-2.88, 2.88] (ปืนชี้ข้างยาว ~2.4), y จาก +1.0 ขึ้นไปถึง −7.0 (ลบ = ขึ้นบนจอ) · ไมโครเซลล์ละเอียดขึ้น ~1.8× จากรุ่นแรก */
+export const CHAR_GRID: Grid = { x0: -2.88, y0: 1.0, cols: 49, rows: 51, pw: 0.12, ph: 0.16 };
 export const cellScreen = (g: Grid, ix: number, iy: number) => ({ sx: g.x0 + ix * g.pw, sy: g.y0 - iy * g.ph });
 
 // ---------- เวกเตอร์ + SDF ----------
@@ -49,6 +51,22 @@ export function cone(p: V3, a: V3, b: V3, ra: number, rb: number): number {
   return len([pa[0] - ba[0] * h, pa[1] - ba[1] * h, pa[2] - ba[2] * h]) - (ra + (rb - ra) * h);
 }
 export function sphere(p: V3, c: V3, r: number) { return len(sub(p, c)) - r; }
+/** ทรงรี (ประมาณ, ใช้ได้กับ ray march) */
+export function ellipsoid(p: V3, c: V3, r: V3): number {
+  const q: V3 = [(p[0] - c[0]) / r[0], (p[1] - c[1]) / r[1], (p[2] - c[2]) / r[2]];
+  const k0 = len(q), k1 = len([q[0] / r[0], q[1] / r[1], q[2] / r[2]]);
+  return k1 > 1e-9 ? (k0 * (k0 - 1)) / k1 : -Math.min(r[0], r[1], r[2]);
+}
+/** ทรงกระบอกตั้ง (แกน y) ขอบมน */
+export function cylY(p: V3, c: V3, r: number, hh: number, round = 0): number {
+  const dx = Math.hypot(p[0] - c[0], p[2] - c[2]) - r + round, dy = Math.abs(p[1] - c[1]) - hh + round;
+  return Math.min(Math.max(dx, dy), 0) + Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) - round;
+}
+/** smooth min: ต่อชิ้นส่วนให้กลืนกันแบบผิวจริง */
+export function smin(a: number, b: number, k: number): number {
+  const h = clamp(0.5 + (0.5 * (b - a)) / k, 0, 1);
+  return b + (a - b) * h - k * h * (1 - h);
+}
 export function box(p: V3, c: V3, b: V3, round = 0) {
   const q: V3 = [Math.abs(p[0] - c[0]) - b[0] + round, Math.abs(p[1] - c[1]) - b[1] + round, Math.abs(p[2] - c[2]) - b[2] + round];
   return len([Math.max(q[0], 0), Math.max(q[1], 0), Math.max(q[2], 0)]) + Math.min(Math.max(q[0], Math.max(q[1], q[2])), 0) - round;
@@ -66,6 +84,8 @@ export function rotY(p: V3, a: number): V3 {
 class Acc {
   d = 1e9; mat: Mat = 0;
   add(d: number, mat: Mat) { if (d < this.d) { this.d = d; this.mat = mat; } }
+  /** ต่อแบบกลืน: วัสดุตามชิ้นที่ใกล้กว่า */
+  addS(d: number, mat: Mat, k: number) { if (d < this.d) this.mat = mat; this.d = smin(this.d, d, k); }
   cut(d: number) { this.d = Math.max(this.d, -d); }
 }
 export type Model<P> = (p: V3, pose: P) => { d: number; mat: Mat };
@@ -116,86 +136,148 @@ export function poses(): Pose[] {
   return out;
 }
 
-// ---------- ตัวละครต้นฉบับ ----------
-/** ผู้ถือตะเกียง: ผู้เฝ้าสุสาน เสื้อคลุมยาวบานปลาย ฮู้ดแหลม ผ้าพันคอ ตะเกียงที่เอว รองเท้าผ้าใบ ปืนพกมือขวา */
-export const lanternBearer: Model<Pose> = (p0, ps) => {
-  let p = p0;
-  let squash = 1;
-  if (ps.fall > 0) { squash = 1 + ps.fall * 2.4; p = rotX(p, ps.fall * 0.35); p = [p[0], p[1] * squash, p[2]]; } // ทรุดลงกองกับพื้น
-  if (ps.crouch > 0) {
-    p = rotX(p, -ps.spin, [0, 0.5, 0]);
-    p = [p[0], 0.5 + (p[1] - 0.5) * 2.2, p[2]]; // บีบตัวเป็นก้อน
+// ---------- ตัวละครต้นฉบับ (ฉบับละเอียด) ----------
+// ออกแบบเอง ไม่อิงตัวละครจากเกมอื่น: สัดส่วนคนจริง ~6.5 หัว, วัสดุสีต่างกันชัด, ชิ้นส่วนต่อกันแบบกลืน (smin)
+
+/** แปลงพิกัดตามท่า (ล้ม/กลิ้ง/เอน/สะดุ้ง) → จุดใหม่ + ตัวหารระยะ (บีบแกน y ทำให้ SDF ยืด → หารให้ ray ไม่ข้ามผิว) */
+function posed(p0: V3, ps: Pose, pivot: number): { p: V3; div: number } {
+  let p = p0, div = 1;
+  if (ps.fall > 0) { const sq = 1 + ps.fall * 2.4; p = rotX(p, ps.fall * 0.35); p = [p[0], p[1] * sq, p[2]]; div *= sq; } // ทรุดลงกองกับพื้น
+  if (ps.crouch > 0) { p = rotX(p, -ps.spin, [0, 0.5, 0]); p = [p[0], 0.5 + (p[1] - 0.5) * 2.2, p[2]]; div *= 2.2; } // ม้วนตัวเป็นก้อน
+  if (ps.lean) p = rotX(p, -ps.lean, [0, pivot, 0]);
+  if (ps.recoil) p = rotX(p, ps.recoil * 0.22, [0, pivot, 0]);
+  return { p, div };
+}
+
+/** ขา 2 ข้าง: ต้นขา–หน้าแข้งงอเข่าไปหน้า + รองเท้าบูตหัวมน */
+function legs(a: Acc, p: V3, ps: Pose, o: { hipY: number; hipX: number; r: number; mat: Mat; boot: Mat; bootTop: number }) {
+  const s = ps.swing * ps.stride, b = ps.bob;
+  for (const side of [-1, 1]) {
+    const sw = side < 0 ? s : -s;
+    const lift = Math.max(0, side < 0 ? ps.swing : -ps.swing) * 0.12;
+    const x = side * o.hipX;
+    const hip: V3 = [x, o.hipY + b, 0];
+    const ankle: V3 = [x + side * 0.01, 0.14 + lift, sw + 0.01];
+    const knee: V3 = [x + side * 0.015, (hip[1] + ankle[1]) / 2 + 0.03, sw * 0.5 + 0.05 + lift * 0.7];
+    a.addS(capsule(p, hip, knee, o.r), o.mat, 0.03);
+    a.addS(capsule(p, knee, ankle, o.r * 0.85), o.mat, 0.02);
+    a.addS(cone(p, [ankle[0], 0.09 + lift, ankle[2]], [ankle[0], o.bootTop + lift, ankle[2] - 0.01], o.r * 0.95, o.r * 1.05), o.boot, 0.02);
+    a.addS(box(p, [ankle[0], 0.05 + lift, ankle[2] + 0.065], [0.06, 0.05, 0.12], 0.04), o.boot, 0.03);
   }
-  if (ps.lean) p = rotX(p, -ps.lean, [0, 0.8, 0]);
-  if (ps.recoil) p = rotX(p, ps.recoil * 0.22, [0, 0.8, 0]);
+}
+
+/** แขน: แขนเสื้อ ไหล่→ศอก→มือ + ถุงมือ/มือ */
+function arm(a: Acc, p: V3, sh: V3, el: V3, hand: V3, sleeve: Mat, glove: Mat, r = 0.06) {
+  a.addS(capsule(p, sh, el, r), sleeve, 0.03);
+  a.addS(capsule(p, el, hand, r * 0.85), sleeve, 0.02);
+  const d = sub(hand, el), l = len(d) || 1;
+  a.add(sphere(p, [hand[0] + (d[0] / l) * 0.035, hand[1] + (d[1] / l) * 0.035, hand[2] + (d[2] / l) * 0.035], r * 0.85), glove);
+}
+
+/** ปืนพกลูกโม่ชี้ไปหน้า (+z) จากมือ */
+function pistol(a: Acc, p: V3, h: V3) {
+  a.add(box(p, [h[0], h[1] + 0.04, h[2] + 0.15], [0.022, 0.026, 0.13], 0.01), MAT.metal); // ลำกล้อง
+  a.add(box(p, [h[0], h[1] + 0.035, h[2] + 0.04], [0.032, 0.042, 0.045], 0.014), MAT.metal); // โม่
+  a.add(capsule(p, [h[0], h[1] + 0.01, h[2]], [h[0], h[1] - 0.075, h[2] - 0.045], 0.026), MAT.wood); // ด้ามไม้
+}
+
+/** ตะเกียงแขวน: ห่วง + ฝา/ฐานทองเหลือง + แก้วเรืองแสง */
+function lantern(a: Acc, p: V3, c: V3) {
+  a.add(capsule(p, [c[0], c[1] + 0.2, c[2] - 0.02], [c[0], c[1] + 0.13, c[2]], 0.012), MAT.metal);
+  a.add(cylY(p, [c[0], c[1] + 0.11, c[2]], 0.062, 0.016, 0.006), MAT.brass);
+  a.add(cylY(p, [c[0], c[1] - 0.09, c[2]], 0.068, 0.018, 0.006), MAT.brass);
+  a.add(cylY(p, [c[0], c[1] + 0.01, c[2]], 0.05, 0.09, 0.02), MAT.glow);
+}
+
+/** เสื้อโค้ตยาวแบบเปลือกบาง (กลวง) เปิดหน้าเป็นลิ่มกว้างขึ้นเมื่อลงล่าง → เห็นเสื้อ/ขาข้างใน */
+function coatShell(p: V3, top: V3, bot: V3, rTop: number, rBot: number, th: number, open: number, hemZ: number): number {
+  const FZ = 1.25; // หน้าตัดรี (แบนหน้า-หลัง)
+  const pz: V3 = [p[0], p[1], p[2] * FZ];
+  const outer = cone(pz, [top[0], top[1], top[2] * FZ], [bot[0], bot[1] - 0.05, (bot[2] + hemZ) * FZ], rTop, rBot) / FZ;
+  let d = Math.max(outer, -(outer + th));
+  const w = open * clamp((top[1] - 0.18 - p[1]) / (top[1] - bot[1]), 0, 1);
+  d = Math.max(d, -Math.max(Math.abs(p[0]) - w, -p[2] - 0.02));
+  return Math.max(d, bot[1] - p[1]);
+}
+
+/** ผู้ถือตะเกียง: ผู้เฝ้าสุสานถือปืนพก — หมวกปีกกว้างเชิดหน้า ผมเงิน ผ้าพันคอมัสตาร์ด
+ *  เสื้อโค้ตยาวสีแดงเลือดหมูเปิดหน้า + ผ้าคลุมไหล่ เสื้อเชิ้ตครีม เข็มขัดหนัง ตะเกียงที่เอวซ้าย บูตหนัง */
+export const lanternBearer: Model<Pose> = (p0, ps) => {
+  const { p, div } = posed(p0, ps, 0.8);
   const a = new Acc();
-  const b = ps.bob, s = ps.swing * ps.stride, k = Math.max(0, ps.swing) * 0.12, k2 = Math.max(0, -ps.swing) * 0.12;
-  // ขา + รองเท้าผ้าใบ (พื้นรองเท้าสีอ่อน)
-  a.add(capsule(p, [-0.15, 0.12 + k, 0.08 + s], [-0.14, 0.72 + b, 0], 0.115), MAT.cloth);
-  a.add(capsule(p, [0.15, 0.12 + k2, 0.08 - s], [0.14, 0.72 + b, 0], 0.115), MAT.cloth);
-  a.add(box(p, [-0.15, 0.07 + k, 0.13 + s], [0.09, 0.06, 0.17], 0.04), MAT.sole);
-  a.add(box(p, [0.15, 0.07 + k2, 0.13 - s], [0.09, 0.06, 0.17], 0.04), MAT.sole);
-  // เสื้อคลุมยาวบานปลาย (ชายแกว่งตามก้าว)
-  a.add(cone(p, [0, 0.42 + b, -0.04 - s * 0.3], [0, 1.42 + b, 0], 0.4, 0.26), MAT.cloth);
-  a.add(capsule(p, [0, 1.15 + b, 0], [0, 1.45 + b, 0], 0.27), MAT.cloth);
-  // ผ้าพันคอ
-  a.add(capsule(p, [-0.17, 1.52 + b, 0.06], [0.17, 1.52 + b, 0.06], 0.1), MAT.rust);
-  // หน้าเว้าในฮู้ด + ฮู้ดแหลม
-  a.add(sphere(p, [0, 1.74 + b, 0.07], 0.16), MAT.skin);
-  const hood = new Acc();
-  hood.add(sphere(p, [0, 1.77 + b, -0.03], 0.25), MAT.cloth);
-  hood.add(cone(p, [0, 1.85 + b, -0.12], [0, 2.08 + b, -0.32], 0.17, 0.03), MAT.cloth);
-  hood.cut(sphere(p, [0, 1.72 + b, 0.2], 0.15)); // ช่องหน้า
-  a.add(hood.d, MAT.cloth);
-  // เข็มขัด
-  a.add(capsule(p, [-0.33, 0.98 + b, 0], [0.33, 0.98 + b, 0], 0.05), MAT.rust);
-  // แขนซ้าย (ร่ายยกขึ้นหน้า) + แขนขวาถือปืนพก
-  const castY = 0.95 + ps.cast * 0.55, castZ = ps.cast * 0.38;
-  a.add(capsule(p, [-0.36, 1.4 + b, 0], [-0.43, castY + b, 0.05 - s * 0.6 + castZ], 0.095), MAT.cloth);
-  a.add(sphere(p, [-0.44, castY - 0.06 + b, 0.07 - s * 0.6 + castZ], 0.075), MAT.skin);
-  if (ps.cast > 0.6) a.add(sphere(p, [-0.44, castY + b, 0.2 + castZ], 0.12 * ps.cast), MAT.glow);
-  a.add(capsule(p, [0.36, 1.4 + b, 0], [0.3, 1.12 + b - ps.recoil * 0.1, 0.32], 0.095), MAT.cloth);
-  a.add(sphere(p, [0.3, 1.1 + b, 0.36], 0.075), MAT.skin);
-  a.add(box(p, [0.3, 1.14 + b, 0.56], [0.045, 0.065, 0.19], 0.02), MAT.metal);
-  // ตะเกียงที่เอวซ้าย: กรอบโลหะ + แก้วเรืองแสง
-  a.add(box(p, [-0.38, 0.84 + b, 0.2], [0.09, 0.012, 0.09]), MAT.metal);
-  a.add(box(p, [-0.38, 0.62 + b, 0.2], [0.09, 0.012, 0.09]), MAT.metal);
-  a.add(capsule(p, [-0.38, 0.88 + b, 0.2], [-0.38, 0.97 + b, 0.2], 0.018), MAT.metal);
-  a.add(box(p, [-0.38, 0.73 + b, 0.2], [0.07, 0.1, 0.07], 0.02), MAT.glow);
-  a.d /= squash * (ps.crouch > 0 ? 2.2 : 1); // บีบแกน y ทำให้ SDF ยืด → หารให้ ray ไม่ข้ามผิว
+  const b = ps.bob, s = ps.swing * ps.stride;
+  legs(a, p, ps, { hipY: 0.92, hipX: 0.1, r: 0.075, mat: MAT.trousers, boot: MAT.leather, bootTop: 0.36 });
+  // ลำตัว: เสื้อเชิ้ตครีม + สะโพก
+  a.addS(ellipsoid(p, [0, 1.22 + b, 0], [0.165, 0.3, 0.12]), MAT.shirt, 0.04);
+  a.addS(ellipsoid(p, [0, 0.94 + b, 0], [0.15, 0.12, 0.11]), MAT.trousers, 0.04);
+  a.add(cylY(p, [0, 0.97 + b, 0], 0.158, 0.03, 0.01), MAT.leather);
+  a.add(box(p, [0, 0.97 + b, 0.15], [0.035, 0.03, 0.016], 0.008), MAT.brass);
+  // เสื้อโค้ตยาว (ชายแกว่งตามก้าว) + ผ้าคลุมไหล่
+  a.add(coatShell(p, [0, 1.47 + b, -0.01], [0, 0.42, -0.03], 0.2, 0.34, 0.035, 0.1, -s * 0.35), MAT.coat);
+  a.addS(ellipsoid(p, [0, 1.42 + b, -0.02], [0.29, 0.12, 0.2]), MAT.mantle, 0.03);
+  // คอ + ผ้าพันคอ (ชายผ้าห้อยหน้า แกว่งตามก้าว)
+  a.addS(capsule(p, [0, 1.48 + b, 0], [0, 1.6 + b, 0.01], 0.055), MAT.skin, 0.02);
+  a.addS(ellipsoid(p, [0, 1.535 + b, 0.02], [0.13, 0.055, 0.12]), MAT.scarf, 0.03);
+  a.add(capsule(p, [0.06, 1.5 + b, 0.12], [0.09 + s * 0.15, 1.3 + b, 0.16], 0.035), MAT.scarf);
+  // หัว: หน้า + จมูก + ผมเงินประบ่า
+  const hb = 1.69 + b;
+  a.addS(ellipsoid(p, [0, hb, 0.01], [0.105, 0.125, 0.115]), MAT.skin, 0.02);
+  a.add(sphere(p, [0, hb - 0.015, 0.125], 0.022), MAT.skin);
+  a.addS(ellipsoid(p, [0, hb + 0.025, -0.035], [0.118, 0.12, 0.11]), MAT.hair, 0.02);
+  a.addS(ellipsoid(p, [0, hb - 0.12, -0.075], [0.115, 0.11, 0.06]), MAT.hair, 0.03);
+  // หมวกปีกกว้าง เชิดด้านหน้าขึ้น + แถบหมวก
+  const hp = rotX(p, -0.32, [0, hb + 0.12, -0.02]);
+  a.add(cylY(hp, [0, hb + 0.12, -0.02], 0.185, 0.011, 0.01), MAT.hat);
+  a.addS(cylY(hp, [0, hb + 0.19, -0.025], 0.105, 0.07, 0.04), MAT.hat, 0.025);
+  a.add(cylY(hp, [0, hb + 0.145, -0.025], 0.111, 0.02), MAT.scarf);
+  // แขนซ้าย: แกว่งตามก้าว / ยกไปหน้าตอนร่าย
+  const c = ps.cast, sa = s * 0.6;
+  arm(a, p, [-0.24, 1.4 + b, -0.01], [-0.29, 1.15 + b + c * 0.22, -0.02 - sa + c * 0.2], [-0.29, 0.93 + b + c * 0.55, 0.04 - sa * 1.4 + c * 0.38], MAT.coat, MAT.leather);
+  if (c > 0.6) a.add(sphere(p, [-0.29, 0.98 + b + c * 0.55, 0.17 + c * 0.38], 0.11 * c), MAT.glow);
+  // แขนขวา: ถือปืนพกชี้หน้า
+  const hand: V3 = [0.22, 1.13 + b - ps.recoil * 0.1, 0.34];
+  arm(a, p, [0.24, 1.4 + b, -0.01], [0.29, 1.2 + b, 0.13], hand, MAT.coat, MAT.leather);
+  pistol(a, p, hand);
+  lantern(a, p, [-0.31, 0.78 + b, 0.13]);
+  a.d /= div;
   return a;
 };
 
-/** หุ่นหน้ากากกันแก๊ส: ผอมสูง เลนส์ตากลมเรืองฟ้าซีด กระบอกกรองที่ปาก สายยางไปถังหลัง แขนขายาว */
+/** หุ่นหน้ากากกันแก๊ส: ผอมสูง เสื้อกันฝนยางสีเขียวขี้ม้ายาวคลุมเข่า ฮู้ด หน้ากากยางเทาเข้ม
+ *  เลนส์ตากลมเรืองฟ้าซีด กระบอกกรองที่ปาก สายยางไปถังทองเหลืองที่หลัง ถุงมือยางเหลือง บูตยาง */
 export const gasmask: Model<Pose> = (p0, ps) => {
-  let p = p0;
-  let squash = 1;
-  if (ps.fall > 0) { squash = 1 + ps.fall * 2.4; p = rotX(p, ps.fall * 0.35); p = [p[0], p[1] * squash, p[2]]; } // ทรุดลงกองกับพื้น
-  if (ps.crouch > 0) {
-    p = rotX(p, -ps.spin, [0, 0.55, 0]);
-    p = [p[0], 0.55 + (p[1] - 0.55) * 2.3, p[2]];
-  }
-  if (ps.lean) p = rotX(p, -ps.lean, [0, 0.9, 0]);
-  if (ps.recoil) p = rotX(p, ps.recoil * 0.22, [0, 0.9, 0]);
+  const { p, div } = posed(p0, ps, 0.9);
   const a = new Acc();
-  const b = ps.bob, s = ps.swing * ps.stride * 1.1, k = Math.max(0, ps.swing) * 0.14, k2 = Math.max(0, -ps.swing) * 0.14;
-  a.add(capsule(p, [-0.12, 0.1 + k, 0.06 + s], [-0.11, 0.95 + b, 0], 0.085), MAT.rubber);
-  a.add(capsule(p, [0.12, 0.1 + k2, 0.06 - s], [0.11, 0.95 + b, 0], 0.085), MAT.rubber);
-  a.add(box(p, [-0.12, 0.06 + k, 0.1 + s], [0.07, 0.05, 0.14], 0.03), MAT.rubber);
-  a.add(box(p, [0.12, 0.06 + k2, 0.1 - s], [0.07, 0.05, 0.14], 0.03), MAT.rubber);
-  a.add(cone(p, [0, 0.9 + b, 0], [0, 1.68 + b, 0], 0.22, 0.27), MAT.cloth);
-  a.add(box(p, [0, 1.35 + b, -0.3], [0.15, 0.25, 0.09], 0.05), MAT.metal); // ถังหลัง
-  a.add(sphere(p, [0, 2.0 + b, 0], 0.21), MAT.rubber);
-  a.add(sphere(p, [-0.09, 2.03 + b, 0.17], 0.075), MAT.glass);
-  a.add(sphere(p, [0.09, 2.03 + b, 0.17], 0.075), MAT.glass);
-  a.add(capsule(p, [0, 1.9 + b, 0.18], [0, 1.85 + b, 0.33], 0.07), MAT.metal); // กระบอกกรอง
-  a.add(capsule(p, [0.05, 1.82 + b, 0.3], [0.12, 1.5 + b, -0.3], 0.035), MAT.rubber); // สายยาง
-  const castY = 1.0 + ps.cast * 0.55, castZ = ps.cast * 0.38;
-  a.add(capsule(p, [-0.3, 1.64 + b, 0], [-0.37, castY + b, 0.05 - s * 0.6 + castZ], 0.07), MAT.rubber);
-  if (ps.cast > 0.6) a.add(sphere(p, [-0.37, castY + b, 0.2 + castZ], 0.12 * ps.cast), MAT.glow);
-  a.add(capsule(p, [0.3, 1.64 + b, 0], [0.3, 1.27 + b - ps.recoil * 0.1, 0.32], 0.07), MAT.rubber);
-  a.add(box(p, [0.3, 1.28 + b, 0.55], [0.045, 0.06, 0.18], 0.02), MAT.metal);
-  a.d /= squash * (ps.crouch > 0 ? 2.3 : 1);
+  const b = ps.bob, s = ps.swing * ps.stride * 1.1;
+  legs(a, p, { ...ps, stride: ps.stride * 1.1 }, { hipY: 1.0, hipX: 0.095, r: 0.07, mat: MAT.olive, boot: MAT.mask, bootTop: 0.46 });
+  a.addS(ellipsoid(p, [0, 1.32 + b, 0], [0.16, 0.33, 0.12]), MAT.olive, 0.04);
+  a.add(coatShell(p, [0, 1.6 + b, -0.01], [0, 0.6, -0.02], 0.19, 0.3, 0.03, 0.06, -s * 0.3), MAT.olive);
+  // เข็มขัด + กระเป๋าคู่
+  a.add(cylY(p, [0, 1.05 + b, 0], 0.2, 0.03, 0.01), MAT.leather);
+  a.add(box(p, [-0.12, 1.0 + b, 0.15], [0.045, 0.055, 0.03], 0.012), MAT.leather);
+  a.add(box(p, [0.12, 1.0 + b, 0.15], [0.045, 0.055, 0.03], 0.012), MAT.leather);
+  // ไหล่บุ + ถังอากาศที่หลัง
+  a.addS(ellipsoid(p, [0, 1.58 + b, -0.01], [0.25, 0.09, 0.17]), MAT.olive, 0.03);
+  a.add(cylY(p, [0, 1.36 + b, -0.21], 0.085, 0.2, 0.06), MAT.brass);
+  a.add(cylY(p, [0, 1.6 + b, -0.21], 0.03, 0.04, 0.01), MAT.metal);
+  // ฮู้ด + หน้ากาก + เลนส์ + กระบอกกรอง + สายยาง
+  const hb = 1.83 + b;
+  a.addS(ellipsoid(p, [0, hb + 0.02, -0.025], [0.135, 0.15, 0.14]), MAT.olive, 0.02);
+  a.addS(ellipsoid(p, [0, hb - 0.02, 0.05], [0.11, 0.12, 0.1]), MAT.mask, 0.02);
+  a.add(sphere(p, [-0.05, hb + 0.02, 0.135], 0.036), MAT.glass);
+  a.add(sphere(p, [0.05, hb + 0.02, 0.135], 0.036), MAT.glass);
+  a.add(capsule(p, [0, hb - 0.08, 0.12], [0, hb - 0.13, 0.2], 0.045), MAT.metal);
+  a.add(capsule(p, [0, hb - 0.125, 0.19], [0, hb - 0.14, 0.225], 0.05), MAT.brass);
+  a.add(capsule(p, [0.04, hb - 0.12, 0.1], [0.17, 1.5 + b, -0.1], 0.024), MAT.mask);
+  a.add(capsule(p, [0.17, 1.5 + b, -0.1], [0.08, 1.52 + b, -0.2], 0.024), MAT.mask);
+  // แขน: ถุงมือยางเหลือง
+  const c = ps.cast, sa = s * 0.6;
+  arm(a, p, [-0.23, 1.55 + b, -0.01], [-0.27, 1.28 + b + c * 0.22, -0.02 - sa + c * 0.2], [-0.27, 1.03 + b + c * 0.55, 0.04 - sa * 1.4 + c * 0.38], MAT.olive, MAT.glove, 0.055);
+  if (c > 0.6) a.add(sphere(p, [-0.27, 1.08 + b + c * 0.55, 0.17 + c * 0.38], 0.11 * c), MAT.glow);
+  const hand: V3 = [0.21, 1.25 + b - ps.recoil * 0.1, 0.34];
+  arm(a, p, [0.23, 1.55 + b, -0.01], [0.28, 1.33 + b, 0.13], hand, MAT.olive, MAT.glove, 0.055);
+  pistol(a, p, hand);
+  a.d /= div;
   return a;
 };
 
