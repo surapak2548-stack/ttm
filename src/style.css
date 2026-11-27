@@ -137,3 +137,5 @@ button.primary { border-color: var(--warn); color: var(--warn); }
 #training { left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top) + 64px); white-space: pre; z-index: 1; }
 #buttons.ingame { top: calc(env(safe-area-inset-top) + 64px); flex-direction: row; flex-wrap: wrap; max-width: 220px; opacity: 0.75; }
 #buttons.ingame button { min-height: 30px; padding: 4px 8px; font-size: 11px; }
+.ctl.rest { border: 2px dashed rgba(207, 216, 227, 0.35); color: rgba(207, 216, 227, 0.6); font-size: 11px !important; font-weight: 400; text-align: center; white-space: pre; }
+.ctl.aimrest { border-color: rgba(255, 107, 90, 0.4); }

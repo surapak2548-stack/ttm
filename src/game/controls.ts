@@ -44,7 +44,7 @@ export class TouchControls {
     this.root = document.createElement('div');
     this.root.id = 'controls';
     // ครอบเฉพาะโซนควบคุมด้านล่าง (~60 มม.) เพื่อไม่บังปุ่ม LAB/เมนูด้านบน · ลากเล็งเกินขอบได้ด้วย pointer capture
-    this.root.style.cssText = `position:fixed;left:0;right:0;bottom:0;height:calc(${62 * this.pxmm}px + env(safe-area-inset-bottom));touch-action:none;z-index:2`;
+    this.root.style.cssText = `position:fixed;left:0;right:0;bottom:0;height:calc(${62 * this.pxmm}px + env(safe-area-inset-bottom));touch-action:none;z-index:2;pointer-events:auto`;  // #hud ปิด pointer-events ไว้ ต้องเปิดคืนที่นี่ (บั๊ก build 5: แตะปุ่มไม่ได้เลย)
     parent.append(this.root);
     const probe = document.createElement('div');
     probe.style.cssText = 'position:fixed;left:0;bottom:0;padding-left:env(safe-area-inset-left);padding-bottom:env(safe-area-inset-bottom);visibility:hidden';
@@ -89,6 +89,11 @@ export class TouchControls {
     L.skills.forEach((s, i) => this.circle(`skill${i}`, s.x, s.y, s.r, names[i]!, i < 2 ? 'skill' : 'skill locked'));
     this.circle('item0', L.items[0]!.x, L.items[0]!.y, L.items[0]!.r, 'ยา', 'item');
     this.circle('item1', L.items[1]!.x, L.items[1]!.y, L.items[1]!.r, 'Lv6', 'item locked');
+    // จุดพักที่มองเห็นตลอด บอกว่าแตะตรงไหน (จอยจริงเกิดตรงที่นิ้วแตะในโซนซ้าย)
+    const mz = L.move, az = L.aim;
+    this.circle('joyRest', (mz.x0 + mz.x1) / 2, 15, JOY_R, 'ลากเพื่อเดิน\nลากยาว = วิ่ง', 'rest');
+    this.circle('aimRest', 55, 15, AIM_R, 'ลากเพื่อเล็ง\nและยิง', 'rest aimrest');
+    void az;
     this.circle('joyBase', 0, 0, JOY_R, '', 'joy').style.display = 'none';
     this.circle('joyKnob', 0, 0, 4, '', 'knob').style.display = 'none';
     this.circle('aimBase', 0, 0, AIM_R, '', 'aim').style.display = 'none';
@@ -106,7 +111,7 @@ export class TouchControls {
 
   private onDown(e: PointerEvent) {
     e.preventDefault();
-    this.root.setPointerCapture?.(e.pointerId);
+    try { this.root.setPointerCapture(e.pointerId); } catch { /* pointer ที่จับไม่ได้ (เช่น จำลอง) ไม่ควรทำให้ปุ่มเสีย */ }
     const p = this.mm(e);
     this.state.touches++;
     this.handle(this.router.down(e.pointerId, p.x, p.y, e.timeStamp), p);
@@ -131,6 +136,7 @@ export class TouchControls {
           const ox = Math.min(Math.max(ev.x, z.x0 + JOY_R * 0.5), z.x1), oy = Math.min(Math.max(ev.y, z.y0 + JOY_R * 0.5), z.y1);
           this.joyOrigin = { x: ox, y: oy };
           this.place('joyBase', ox, oy); this.place('joyKnob', ox, oy);
+          this.els.joyRest!.style.display = 'none';
           this.setMove(ev.x, ev.y);
           break;
         }
@@ -138,16 +144,19 @@ export class TouchControls {
         case 'moveEnd':
           this.joyOrigin = null; S.move = { x: 0, y: 0 };
           this.els.joyBase!.style.display = 'none'; this.els.joyKnob!.style.display = 'none';
+          this.els.joyRest!.style.display = 'flex';
           break;
         case 'aimStart':
           this.aimOrigin = { x: ev.x, y: ev.y };
           this.place('aimBase', ev.x, ev.y); this.place('aimKnob', ev.x, ev.y);
+          this.els.aimRest!.style.display = 'none';
           S.aim = null; S.firing = false;
           break;
         case 'aimDrag': this.setAim(ev.x, ev.y); break;
         case 'aimEnd':
           this.aimOrigin = null; S.aim = null; S.firing = false;
           this.els.aimBase!.style.display = 'none'; this.els.aimKnob!.style.display = 'none';
+          this.els.aimRest!.style.display = 'flex';
           break;
         case 'roll': S.rollQueued = true; this.pulse('roll'); break;
         case 'skillDown':
