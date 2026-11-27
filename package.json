@@ -1,0 +1,20 @@
+{
+  "name": "ttm",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p .",
+    "property": "vite-node tools/property.ts",
+    "dev": "vite",
+    "build": "vite build",
+    "report": "vite-node tools/balance-report.ts"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6",
+    "vitest": "^3.2.7"
+  },
+  "private": true
+}

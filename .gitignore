@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+*.log
+
+# สำเนาสเปกจากชีตส่วนตัว — เก็บไว้ในเครื่องเท่านั้น
+docs/spec/
+.claude/settings.local.json
