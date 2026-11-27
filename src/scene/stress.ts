@@ -146,7 +146,9 @@ export class StressScene {
     const o = b.count * GLYPH_FLOATS;
     if (o + GLYPH_FLOATS > b.data.length) return;
     b.data[o] = x; b.data[o + 1] = y; b.data[o + 2] = w; b.data[o + 3] = h; b.data[o + 4] = g; b.data[o + 5] = lit;
-    b.data[o + 6] = c[0]; b.data[o + 7] = c[1]; b.data[o + 8] = c[2]; b.data[o + 9] = c[3];
+    // ชั้น parts วาดแบบบวกแสง (ONE, ONE): shader คูณสีด้วยความทึบของกลิฟ × alpha
+    // ถ้า alpha = 0 กลิฟจะหายทั้งตัว (บั๊กเดิม: กระสุน/ละออง/ตัวเลขดาเมจไม่เคยถูกวาด) → บังคับ 1
+    b.data[o + 6] = c[0]; b.data[o + 7] = c[1]; b.data[o + 8] = c[2]; b.data[o + 9] = b === this.parts ? 1 : c[3];
     b.count++;
   }
 

@@ -185,14 +185,20 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
     const W: WeaponBase[] = ['pistol', 'staff', 'shotgun'];
     const seed = Math.floor(Math.random() * 1e9);
     game = new Game(scene, hud, tablet() ? 'tablet' : 'phone', { mode: menuSel.mode, weapon: menuSel.weapon, botWeapon: W[seed % 3]!, s: menuSel.s, seed, level: 10 });
-    game.onExit = () => { game?.destroy(); game = null; exitBtn.remove(); buttons.classList.remove('ingame'); showMenu(); };
+    game.onExit = () => { game?.destroy(); game = null; exitBtn.remove(); statsBtn.remove(); menuToggle.remove(); buttons.classList.remove('ingame', 'open'); showMenu(); };
     gateBtn.style.display = 'none';
+    buttons.prepend(menuToggle);
     buttons.append(exitBtn);
+    if (menuSel.mode === 'training') buttons.append(statsBtn);
     overlay.hidden = true; // ไม่บัง HUD แมตช์ (เปิดได้จากปุ่ม)
     buttons.classList.add('ingame');
     if (!qs.has('zoom')) zoom = 1.35; // ตัวละครใหญ่ขึ้นในโหมดเล่น
   }
   const exitBtn = button('ออกจากแมตช์', () => game?.onExit?.());
+  // ในแมตช์ปุ่มด้านบนยุบเหลือปุ่มเดียว (ผู้ใช้: เกะกะ)
+  const menuToggle = button('☰', () => buttons.classList.toggle('open'));
+  menuToggle.classList.add('menuToggle');
+  const statsBtn = button('สถิติด่าน C', () => game?.toggleStats());
   if (qs.get('scene') !== 'stress') { showMenu(); gateBtn.style.display = 'none'; } else gateBtn.style.display = '';
 
   function startGate() {

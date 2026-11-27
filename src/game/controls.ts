@@ -4,6 +4,12 @@
 import { IPHONE_LAYOUT, PointerRouter, scaleLayout, type InputEvent, type Layout } from '../input/pointerRouter';
 import { CSS_PX_PER_MM, type DeviceClass } from '../sim/units';
 import type { Cmd } from '../sim/match';
+import type { WeaponBase } from '../data/combat';
+
+/** ชื่อสกิลตามธีมอาวุธ (กลไกเดียวกัน: ช่อง 1 = ลูกระเบิดไฟพุ่งไกล, ช่อง 2 = แรงระเบิดรอบตัว) */
+export function skillNames(w: WeaponBase): [string, string] {
+  return w === 'staff' ? ['ลูกไฟ', 'คลื่น'] : ['ระเบิด\nเพลิง', 'แรง\nกระแทก'];
+}
 
 export interface ControlState {
   move: { x: number; y: number }; // −1..1 (y ลง)
@@ -14,6 +20,8 @@ export interface ControlState {
   skillQueued: -1 | 0 | 1;
   skillAim: { x: number; y: number } | null;
   potionQueued: boolean;
+  /** กำลังยิงจากการแตะ (ยังไม่ได้ลากเล็ง) → ใช้ทิศเล็งล่าสุดหรือทางที่หัน */
+  tapFire: boolean;
   misPress: number; touches: number;
 }
 
@@ -24,7 +32,7 @@ const AIM_DEAD = 0.1;
 export class TouchControls {
   root: HTMLDivElement;
   router: PointerRouter;
-  state: ControlState = { move: { x: 0, y: 0 }, aim: null, lastAim: { x: 0, y: -1, t: -99 }, firing: false, rollQueued: false, skillQueued: -1, skillAim: null, potionQueued: false, misPress: 0, touches: 0 };
+  state: ControlState = { move: { x: 0, y: 0 }, aim: null, lastAim: { x: 0, y: -1, t: -99 }, firing: false, rollQueued: false, skillQueued: -1, skillAim: null, potionQueued: false, tapFire: false, misPress: 0, touches: 0 };
   private pxmm: number;
   private layout: Layout;
   private joyOrigin: { x: number; y: number } | null = null;
@@ -37,7 +45,7 @@ export class TouchControls {
   potions = 1;
   now = 0;
 
-  constructor(parent: HTMLElement, device: DeviceClass) {
+  constructor(parent: HTMLElement, device: DeviceClass, private weapon: WeaponBase = 'pistol') {
     this.pxmm = CSS_PX_PER_MM[device];
     this.layout = device === 'tablet' ? scaleLayout(IPHONE_LAYOUT, 1.2) : IPHONE_LAYOUT;
     this.router = new PointerRouter(this.layout);
@@ -85,14 +93,14 @@ export class TouchControls {
   private build() {
     const L = this.layout;
     this.circle('roll', L.roll.x, L.roll.y, L.roll.r * 0.7, 'กลิ้ง', 'roll');
-    const names = ['ลูกไฟ', 'คลื่น', 'Lv5', 'Lv9'];
+    const names = [...skillNames(this.weapon), 'Lv5', 'Lv9'];
     L.skills.forEach((s, i) => this.circle(`skill${i}`, s.x, s.y, s.r, names[i]!, i < 2 ? 'skill' : 'skill locked'));
     this.circle('item0', L.items[0]!.x, L.items[0]!.y, L.items[0]!.r, 'ยา', 'item');
     this.circle('item1', L.items[1]!.x, L.items[1]!.y, L.items[1]!.r, 'Lv6', 'item locked');
     // จุดพักที่มองเห็นตลอด บอกว่าแตะตรงไหน (จอยจริงเกิดตรงที่นิ้วแตะในโซนซ้าย)
     const mz = L.move, az = L.aim;
     this.circle('joyRest', (mz.x0 + mz.x1) / 2, 15, JOY_R, 'ลากเพื่อเดิน\nลากยาว = วิ่ง', 'rest');
-    this.circle('aimRest', 55, 15, AIM_R, 'ลากเพื่อเล็ง\nและยิง', 'rest aimrest');
+    this.circle('aimRest', 55, 15, AIM_R, 'ยิง\nแตะ/ลากเล็ง', 'rest aimrest');
     void az;
     this.circle('joyBase', 0, 0, JOY_R, '', 'joy').style.display = 'none';
     this.circle('joyKnob', 0, 0, 4, '', 'knob').style.display = 'none';
@@ -150,11 +158,12 @@ export class TouchControls {
           this.aimOrigin = { x: ev.x, y: ev.y };
           this.place('aimBase', ev.x, ev.y); this.place('aimKnob', ev.x, ev.y);
           this.els.aimRest!.style.display = 'none';
-          S.aim = null; S.firing = false;
+          // แตะ = ยิงทันทีไปทางเล็งล่าสุด (หรือทางที่หัน) · ลากเพื่อเปลี่ยนทิศ
+          S.aim = null; S.firing = true; S.tapFire = true;
           break;
         case 'aimDrag': this.setAim(ev.x, ev.y); break;
         case 'aimEnd':
-          this.aimOrigin = null; S.aim = null; S.firing = false;
+          this.aimOrigin = null; S.aim = null; S.firing = false; S.tapFire = false;
           this.els.aimBase!.style.display = 'none'; this.els.aimKnob!.style.display = 'none';
           this.els.aimRest!.style.display = 'flex';
           break;
@@ -202,8 +211,9 @@ export class TouchControls {
     if (Math.hypot(dx, dy) > AIM_DEAD) {
       this.state.aim = { x: dx, y: dy };
       this.state.firing = true;
+      this.state.tapFire = false;
       this.state.lastAim = { x: dx, y: dy, t: this.now };
-    } else this.state.firing = false;
+    } else if (!this.state.tapFire) this.state.firing = false;
   }
 
   private pulse(name: string) {

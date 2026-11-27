@@ -139,3 +139,10 @@ button.primary { border-color: var(--warn); color: var(--warn); }
 #buttons.ingame button { min-height: 30px; padding: 4px 8px; font-size: 11px; }
 .ctl.rest { border: 2px dashed rgba(207, 216, 227, 0.35); color: rgba(207, 216, 227, 0.6); font-size: 11px !important; font-weight: 400; text-align: center; white-space: pre; }
 .ctl.aimrest { border-color: rgba(255, 107, 90, 0.4); }
+#buttons.ingame { top: calc(env(safe-area-inset-top) + 4px); right: calc(env(safe-area-inset-right) + 4px); padding: 4px; background: transparent; border: none; flex-direction: column; align-items: flex-end; opacity: 1; }
+#buttons.ingame > button:not(.menuToggle) { display: none; }
+#buttons.ingame.open > button { display: block; }
+#buttons.ingame.open { background: var(--panel); border: 1px solid #253141; }
+#buttons .menuToggle { min-width: 40px; min-height: 40px; font-size: 18px; padding: 0; background: rgba(8, 12, 18, 0.6); }
+#matchHud { padding-right: 52px; padding-left: 8px; }
+.ctl.skill { white-space: pre; text-align: center; line-height: 1.1; }

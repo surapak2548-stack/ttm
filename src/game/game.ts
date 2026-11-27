@@ -12,6 +12,11 @@ import { TouchControls } from './controls';
 export type Mode = 'duel' | 'training';
 export interface GameOpts { mode: Mode; weapon: WeaponBase; botWeapon: WeaponBase; s: number; seed: number; level: number }
 
+interface Fx { kind: 'flash' | 'spark'; x: number; y: number; dx: number; dy: number; t0: number; col: [number, number, number] }
+/** กระสุน/แสงปากกระบอกลอยที่ระดับมือถือปืนบนจอ (sim ชนที่พื้น แต่ภาพยกขึ้นให้ออกจากปืน) */
+const GUN_H = 1.9;
+const WCOL: Record<string, [number, number, number]> = { pistol: [1, 0.85, 0.35], shotgun: [1, 0.6, 0.25], staff: [0.65, 0.55, 1] };
+
 interface Floater { x: number; y: number; v: number; t0: number; crit: boolean; graze: boolean; mine: boolean }
 
 export class Game {
@@ -21,6 +26,8 @@ export class Game {
   private target: PracticeTarget | null;
   private acc = 0;
   private floaters: Floater[] = [];
+  private fx: Fx[] = [];
+  private lastTriggers = [0, 0];
   private keys = new Set<string>();
   private mouse = { x: 0, y: 0, down: false, active: false };
   private hud: HTMLDivElement;
@@ -37,7 +44,7 @@ export class Game {
     this.m = newMatch(opts.seed, { c: standardCombatant(opts.level, pw.power), weapon: pw }, { c: standardCombatant(opts.level, bw.power), weapon: bw }, spawns);
     this.bot = opts.mode === 'duel' ? new Bot(1, opts.s, opts.seed) : null;
     this.target = opts.mode === 'training' ? new PracticeTarget(opts.seed) : null;
-    this.controls = new TouchControls(root, device);
+    this.controls = new TouchControls(root, device, opts.weapon);
     this.hud = document.createElement('div');
     this.hud.id = 'matchHud';
     root.append(this.hud);
@@ -45,6 +52,7 @@ export class Game {
       this.trainingEl = document.createElement('div');
       this.trainingEl.className = 'panel';
       this.trainingEl.id = 'training';
+      this.trainingEl.hidden = true; // ผู้ใช้: เกะกะ → เปิดจากเมนู ☰ เมื่ออยากดู
       root.append(this.trainingEl);
     }
     scene.overlay = { lights: () => this.lights(), stamps: () => this.stamps(), draw: (s) => this.draw(s) };
@@ -56,6 +64,8 @@ export class Game {
     addEventListener('mousedown', this.onMouse);
     addEventListener('mouseup', this.onMouse);
   }
+
+  toggleStats() { if (this.trainingEl) this.trainingEl.hidden = !this.trainingEl.hidden; }
 
   destroy() {
     this.controls.destroy();
@@ -90,6 +100,8 @@ export class Game {
   /** คำสั่งผู้เล่น: ปุ่มบนจอ + คีย์บอร์ด/เมาส์ (สำหรับทดสอบบน PC) */
   private playerCmd(camToScreen: (x: number, y: number) => { x: number; y: number }): Cmd {
     const c = this.controls.toCmd();
+    const me = this.m.fighters[0];
+    if ((c.fire || c.skill >= 0) && !c.aimX && !c.aimY) { c.aimX = Math.cos(me.face); c.aimY = Math.sin(me.face); }
     const k = this.keys;
     const kx = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0), ky = (k.has('KeyS') ? 1 : 0) - (k.has('KeyW') ? 1 : 0);
     if (kx || ky) {
@@ -118,12 +130,33 @@ export class Game {
       const before = new Set(this.m.projectiles.map((p) => p.trigger));
       step(this.m, [pc, bc]);
       this.collect(before);
+      this.spawnFx();
       if (this.target && this.m.fighters[1].dead) this.respawnTarget();
       if (this.target && this.m.over) { this.m.over = false; this.m.winner = null; }
     }
     this.sync(dtMs / 1000);
     this.paintHud();
     return ticks;
+  }
+
+  private spawnFx() {
+    const m = this.m;
+    m.fighters.forEach((f, i) => {
+      if (f.stats.triggers > this.lastTriggers[i]!) {
+        const dx = Math.cos(f.face), dy = Math.sin(f.face);
+        this.fx.push({ kind: 'flash', x: f.x + dx * 1.0, y: f.y + dy * 1.0 - GUN_H, dx, dy, t0: m.t, col: WCOL[f.weapon.base]! });
+      }
+      this.lastTriggers[i] = f.stats.triggers;
+    });
+    for (const e of m.events) {
+      if (e.kind === 'burn' || e.kind === 'fire') continue;
+      const col: [number, number, number] = e.crit ? [1, 0.9, 0.35] : e.graze ? [0.6, 0.6, 0.65] : [1, 0.55, 0.3];
+      for (let k = 0; k < (e.crit ? 9 : 5); k++) {
+        const a = m.rng.next() * Math.PI * 2;
+        this.fx.push({ kind: 'spark', x: e.x, y: e.y - GUN_H * 0.8, dx: Math.cos(a), dy: Math.sin(a), t0: m.t, col });
+      }
+    }
+    this.fx = this.fx.filter((f) => m.t - f.t0 < 0.3).slice(-80);
   }
 
   private respawnTarget() {
@@ -174,13 +207,15 @@ export class Game {
 
   camera(viewH: number): { x: number; y: number } {
     const p = this.m.fighters[0];
-    return { x: p.x, y: p.y + viewH * 0.15 }; // ตัวละครอยู่ที่ 35% จากบน (เหนือโซนปุ่ม)
+    void viewH;
+    return { x: p.x, y: p.y - 1.5 }; // ตัวละครอยู่กลางจอ (ผู้ใช้ขอ) · ยกกล้องขึ้นครึ่งตัวให้ลำตัวอยู่กลาง
   }
 
   private lights(): Light[] {
     const out: Light[] = [];
     for (const p of this.m.projectiles) if (p.kind === 'fireball') out.push({ x: p.x, y: p.y, r: 5, i: 1.2, col: [1, 0.55, 0.2] });
     for (const z of this.m.zones) out.push({ x: z.x, y: z.y, r: 3.5, i: 0.6 + 0.2 * Math.sin(this.m.t * 17 + z.x), col: [1, 0.45, 0.15] });
+    for (const f of this.fx) if (f.kind === 'flash' && this.m.t - f.t0 < 0.08) out.push({ x: f.x, y: f.y + GUN_H, r: 5, i: 1.8, col: f.col });
     return out.slice(0, 6);
   }
 
@@ -216,19 +251,44 @@ export class Game {
         s.addGlyph('parts', z.x + Math.cos(a) * rr, z.y + Math.sin(a) * rr, 0.5, 0.7, i % 2 ? '^' : '*', 0, [0.9, 0.4, 0.12, 0]);
       }
     }
+    // กระสุน: หัวสว่าง + หางเรืองยาวตามสีอาวุธ ลอยที่ระดับปืน + จุดเงาบนพื้น
     for (const p of m.projectiles) {
-      if (p.kind === 'fireball') { s.addGlyph('parts', p.x, p.y, 1.1, 1.3, '@', 0, [1, 0.6, 0.25, 0]); continue; }
-      const mine = p.owner === 0;
-      if (p.kind === 'pellet') s.addGlyph('parts', p.x, p.y, 0.75, 0.9, '•', 0, mine ? [1, 0.8, 0.4, 0] : [1, 0.45, 0.35, 0]);
-      else {
-        const staff = this.m.fighters[p.owner]!.weapon.base === 'staff';
-        s.addGlyph('parts', p.x, p.y, staff ? 1.4 : 0.95, staff ? 1.6 : 1.1, staff ? 'o' : '•', 0, staff ? [0.7, 0.6, 1, 0] : mine ? [1, 0.95, 0.6, 0] : [1, 0.5, 0.4, 0]);
-        // หาง
-        const sp = Math.hypot(p.vx, p.vy) || 1;
-        for (const k of [0.5, 0.9]) s.addGlyph('parts', p.x - (p.vx / sp) * k, p.y - (p.vy / sp) * k, 0.6, 0.7, '·', 0, staff ? [0.35, 0.3, 0.5, 0] : [0.5, 0.45, 0.3, 0]);
+      const owner = this.m.fighters[p.owner]!;
+      const sp = Math.hypot(p.vx, p.vy) || 1, ux = p.vx / sp, uy = p.vy / sp;
+      const lift = Math.max(0, GUN_H * (1 - p.traveled / 30));
+      const y = p.y - lift;
+      if (p.kind === 'fireball') {
+        s.addGlyph('parts', p.x, y, 1.5, 1.7, '@', 0, [1, 0.6, 0.2, 0]);
+        for (let k = 1; k <= 4; k++) s.addGlyph('parts', p.x - ux * k * 0.45, y - uy * k * 0.45, 1.1 - k * 0.15, 1.2 - k * 0.15, '*', 0, [0.9 / k, 0.35 / k, 0.08 / k, 0]);
+        continue;
       }
+      const col = WCOL[owner.weapon.base]!;
+      const mine = p.owner === 0;
+      const c: [number, number, number] = mine ? col : [1, 0.4, 0.35];
+      const head = p.kind === 'pellet' ? 1.3 : owner.weapon.base === 'staff' ? 2.2 : 1.7;
+      s.addGlyph('parts', p.x, y, head, head * 1.15, owner.weapon.base === 'staff' ? 'o' : '•', 0, [c[0], c[1], c[2], 0]);
+      s.addGlyph('parts', p.x, y, head * 1.9, head * 2.1, '·', 0, [c[0] * 0.5, c[1] * 0.5, c[2] * 0.5, 0]); // แสงเรืองรอบหัว
+      const tail = p.kind === 'pellet' ? 3 : 6;
+      for (let k = 1; k <= tail; k++) {
+        const f = 1 - k / (tail + 1);
+        s.addGlyph('parts', p.x - ux * k * 0.42, y - uy * k * 0.42, 1.0, 1.1, k < 3 ? '•' : '·', 0, [c[0] * f * 0.8, c[1] * f * 0.8, c[2] * f * 0.8, 0]);
+      }
+      s.addGlyph('world', p.x, p.y, 0.5, 0.35, '·', 2, [0.05, 0.05, 0.05, 0.5]); // เงาบนพื้น
     }
-    // เส้นเล็งของผู้เล่น (ยาวเท่าระยะอาวุธ)
+    // แสงปากกระบอก + ประกายตอนโดน
+    for (const f of this.fx) {
+      const age = m.t - f.t0;
+      if (f.kind === 'flash') {
+        if (age > 0.09) continue;
+        const a = 1 - age / 0.09;
+        s.addGlyph('parts', f.x, f.y, 1.8 * a + 0.6, 2 * a + 0.6, '*', 0, [f.col[0] * a * 1.4, f.col[1] * a * 1.4, f.col[2] * a * 1.4, 0]);
+        s.addGlyph('parts', f.x + f.dx * 0.7, f.y + f.dy * 0.7, 1.2 * a, 1.3 * a, '>', 0, [f.col[0] * a, f.col[1] * a, f.col[2] * a, 0]);
+      } else {
+        const a = 1 - age / 0.3;
+        const d = age * 9;
+        s.addGlyph('parts', f.x + f.dx * d, f.y + f.dy * d, 0.6, 0.7, '*', 0, [f.col[0] * a, f.col[1] * a, f.col[2] * a, 0]);
+      }
+    }    // เส้นเล็งของผู้เล่น (ยาวเท่าระยะอาวุธ)
     const pf = m.fighters[0];
     const aim = this.controls.state.aim;
     if (aim && !pf.dead) {
