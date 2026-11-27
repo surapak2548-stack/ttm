@@ -51,6 +51,21 @@ const MATS: RGB[] = [
   hex('#d8aa4c'), // brass ทองเหลือง
   hex('#e2bb3e'), // glove ถุงมือยางเหลือง
   hex('#7b5d45'), // hat หมวกหนัง
+  // ชุดตัวละครแนวแฟนตาซีมืด (สีหม่น + ลงแสงจันทร์ด้วย DESAT ใน charShade)
+  hex('#b7bec6'), // steel เกราะเหล็กขัด
+  hex('#7b8189'), // chain เสื้อเกราะโซ่
+  hex('#7d4a44'), // tabard ผ้าคาดแดงหม่น
+  hex('#c8c3b8'), // robe ชุดคลุมเทาอ่อน
+  hex('#6b6760'), // robeDark ผ้าคลุมไหล่/ฮู้ดเข้ม
+  hex('#121114'), // hoodIn เงาในฮู้ด/ช่องมองหมวก
+  hex('#62646c'), // cloak ผ้าคลุมหลังเทาเข้ม
+  hex('#c9a656'), // gold ขอบทอง
+  hex('#e6e2d8'), // ivory เกราะ/ชุดขาว
+  hex('#dedbd3'), // feather ขนปีก
+  hex('#7a6a55'), // fur ขนสัตว์ที่บ่า
+  hex('#3b3f4a'), // vest เสื้อกั๊กหนังเข้ม
+  hex('#6e6d72'), // robeBlack ชุดคลุมสีถ่าน (จอมเวท)
+  hex('#80684f'), // leatherDark หนังเข้มเก่า
 ];
 
 export const PALETTES: Record<Palette['id'], Palette> = {

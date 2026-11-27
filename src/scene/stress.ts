@@ -4,10 +4,11 @@
 import { ANIMS, MAT, animOffset, cellScreen, type Anim, type Frame } from '../render/bake';
 import { GLYPH_FLOATS, SHADOW_FLOATS, type FrameParams, type GlyphBatch, type Light, type Renderer } from '../render/renderer';
 import { FULL, RAMP } from '../render/atlas';
-import { backingColor, shadeMicro } from '../render/charShade';
+import { backingColor, charGlyph, shadeMicro } from '../render/charShade';
 import { luminance01 } from '../debug/contrast';
 import type { SpriteEntry } from '../render/spriteBin';
-import { propKey } from '../render/spriteSet';
+import { charKey, propKey } from '../render/spriteSet';
+import type { CharDef } from '../render/roster';
 import { makeRng } from '../sim/rng';
 import { MAP_H, MAP_W, parseMap, type MapData, type Obstacle } from './map';
 import { PALETTES, moonDir, shadowVec, type Palette, type RGB } from './palette';
@@ -21,6 +22,8 @@ export const TIERS: Record<Tier, TierSpec> = {
 };
 
 interface Actor {
+  /** ชื่อตัวละครที่แสดงใน HUD */
+  name: string;
   x: number; y: number; vx: number; vy: number; face: number;
   sprite: SpriteEntry; light: { kind: 'lantern' | 'lens'; r: number; i: number };
   anim: Anim; animT: number;
@@ -34,9 +37,9 @@ interface Prop { o: Obstacle; ax: number; ay: number; sort: number; sprite: Spri
 
 /** กล่องกลิฟใหญ่กว่าระยะห่างเล็กน้อย ให้ผิวดูแน่นแบบลงเงาด้วยความหนาแน่นตัวอักษร */
 const GLYPH_OVERLAP = 1.35;
-/** ตัวละคร: ตัวอักษรใหญ่กว่าช่องมากขึ้น (เส้นหนา สว่าง) + สีเนื้อจาง FILL เต็มช่องใต้ตัวอักษร */
-const CHAR_GLYPH = 1.75;
-const FILL = 0.42;
+/** ตัวละคร: ตัวอักษรเต็มช่องพอดี (เห็นเป็นตัวอักษรแยกกัน มีช่องมืดคั่นแบบงานอ้างอิง) บนฉากหลังเกือบดำ */
+const CHAR_GLYPH = 1.12;
+const BACK_W = 1.3, BACK_H = 1.18;
 
 const SHOWCASE: Anim[] = ['idle', 'walk', 'run', 'roll', 'cast', 'hit', 'death'];
 
@@ -68,20 +71,27 @@ export class StressScene {
   private tmpA: number[] = [0, 0, 0];
   private tmpB: number[] = [0, 0, 0];
 
-  constructor(private r: Renderer, private sprites: Map<string, SpriteEntry>) {
+  constructor(private r: Renderer, private sprites: Map<string, SpriteEntry>, chars: [CharDef, CharDef]) {
     this.G = (c) => r.atlas.id(c);
     this.map = parseMap();
     const get = (k: string) => { const s = sprites.get(k); if (!s) throw new Error(`ไม่มีสไปรต์ ${k} ใน sprites.bin`); return s; };
-    const mkActor = (x: number, y: number, key: string, light: Actor['light'], pathT: number, a: number, b: number): Actor =>
-      ({ x, y, vx: 0, vy: 0, face: 0, sprite: get(key), light, anim: 'idle', animT: 0, glyphLum: 0, visible: true, flash: 0, pathT, pathA: a, pathB: b, controlled: false, tx: 0, ty: 0 });
+    const mkActor = (x: number, y: number, d: CharDef, pathT: number, a: number, b: number): Actor =>
+      ({ name: d.name, x, y, vx: 0, vy: 0, face: 0, sprite: get(charKey(d.id)), light: d.light, anim: 'idle', animT: 0, glyphLum: 0, visible: true, flash: 0, pathT, pathA: a, pathB: b, controlled: false, tx: 0, ty: 0 });
     this.actors = [
-      mkActor(this.map.spawnP.x, this.map.spawnP.y, 'char:lanternBearer', { kind: 'lantern', r: 7, i: 1.3 }, 0, 0.11, 0.07),
-      mkActor(this.map.spawnB.x, this.map.spawnB.y, 'char:gasmask', { kind: 'lens', r: 3.5, i: 0.7 }, 2.1, 0.09, 0.13),
+      mkActor(this.map.spawnP.x, this.map.spawnP.y, chars[0], 0, 0.11, 0.07),
+      mkActor(this.map.spawnB.x, this.map.spawnB.y, chars[1], 2.1, 0.09, 0.13),
     ];
     this.props = this.map.obstacles.map((o, i) => ({ o, ax: o.x + o.w / 2, ay: o.y + o.h / 2, sort: o.y + o.h, sprite: get(propKey(o, i)) }));
     this.pState = new Float32Array(2400 * 6);
     this.setPalette('moon');
     this.setTier('high');
+  }
+
+  /** เปลี่ยนตัวละครของ actor (ต้องมีสไปรต์ char:<id> ใน map แล้ว — โหลดด้วย loadChar ก่อน) */
+  setActorChar(i: number, d: CharDef, sprite: SpriteEntry) {
+    const a = this.actors[i]!;
+    this.sprites.set(charKey(d.id), sprite);
+    a.sprite = sprite; a.light = d.light; a.name = d.name;
   }
 
   setPalette(id: Palette['id']) {
@@ -367,7 +377,7 @@ export class StressScene {
     for (const c of cells) {
       const { sx, sy } = cellScreen(G, c.ix, c.iy);
       backingColor(P.mats[c.mat] ?? [0.5, 0.5, 0.5], bk);
-      this.glyph(this.world, a.x + sx, a.y + sy, G.pw * 1.7, G.ph * 1.5, full, 0, [bk[0]!, bk[1]!, bk[2]!, 1]);
+      this.glyph(this.world, a.x + sx, a.y + sy, G.pw * BACK_W, G.ph * BACK_H, full, 0, [bk[0]!, bk[1]!, bk[2]!, 1]);
     }
     // ชั้น 2: ไมโครกลิฟลงแสง — สีคงเฉดวัสดุ, ความหนาแน่นตัวอักษรตามความสว่าง
     const env = { moon: md, moonCol: P.moonCol, ambient: P.ambient };
@@ -382,14 +392,12 @@ export class StressScene {
         continue;
       }
       const L = shadeMicro(c, P.mats[c.mat] ?? [0.5, 0.5, 0.5], env, lights, wx, wy, col);
-      const g = this.G(RAMP[Math.min(RAMP.length - 1, 4 + Math.round(L * 7))]!);
+      const g = this.G(charGlyph(L));
       const fl = a.flash > 0 ? 0.55 : 0; // แฟลชตอนโดนยิง
       const cc: [number, number, number, number] = [Math.min(1, col[0]! + fl), Math.min(1, col[1]! + fl * 0.45), Math.min(1, col[2]! + fl * 0.35), 1];
-      // สีเนื้อจางเต็มช่องใต้ตัวอักษร: ตัวไม่ดูโปร่ง/มืด แต่ยังเห็นลายตัวอักษรเป็นเนื้อผิว
-      this.glyph(this.world, a.x + sx, a.y + sy, G.pw, G.ph, full, 0, [cc[0] * FILL, cc[1] * FILL, cc[2] * FILL, 1]);
       this.glyph(this.world, a.x + sx, a.y + sy, G.pw * CHAR_GLYPH, G.ph * CHAR_GLYPH, g, 0, cc);
       lumSum += luminance01(cc[0], cc[1], cc[2]); lumN++;
-      if (fullShadow && c.h > 0.2 && (c.ix + c.iy) % 3 === 0) pushShadow(wx + sv.x * c.h, wy + sv.y * c.h, 0.3, 0.85);
+      if (fullShadow && c.h > 0.2 && (c.ix + c.iy) % 2 === 0) pushShadow(wx + sv.x * c.h, wy + sv.y * c.h, 0.3, 0.85);
     }
     a.glyphLum = lumN ? lumSum / lumN : 0;
     if (!fullShadow) pushShadow(a.x + sv.x * 1.6, a.y + sv.y * 1.6, 1.4, 0.8);

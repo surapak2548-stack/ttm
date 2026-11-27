@@ -8,6 +8,8 @@ import { VISIBLE_COLS } from './sim/units';
 import { Game, type Mode } from './game/game';
 import type { WeaponBase } from './data/combat';
 import { decodeSprites, type SpriteEntry } from './render/spriteBin';
+import { loadChar } from './render/charLoader';
+import { ROSTER, type CharDef } from './render/roster';
 import { CONTRAST, measure, type ContrastResult } from './debug/contrast';
 
 declare const __BUILD__: string;
@@ -53,10 +55,17 @@ if (qs.get('debug') === '1') {
 // ---------- WebGL2 ----------
 const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, premultipliedAlpha: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
 if (!gl) fatal();
-else fetch('sprites.bin')
-  .then((r) => { if (!r.ok) throw new Error(`sprites.bin HTTP ${r.status}`); return r.arrayBuffer(); })
-  .then((b) => boot(gl, decodeSprites(b)))
+else {
+  // ตัวละครเริ่มต้น: ตัวที่ผู้เล่นเลือกไว้ล่าสุด + ตัวถัดไปเป็นบอต (เปลี่ยนได้ตอนเริ่มแมตช์)
+  const pc = charDef(localGet('char')), bc = ROSTER.find((d) => d.id !== pc.id)!;
+  Promise.all([
+    fetch('sprites.bin').then((r) => { if (!r.ok) throw new Error(`sprites.bin HTTP ${r.status}`); return r.arrayBuffer(); }),
+    loadChar(pc.id), loadChar(bc.id),
+  ])
+  .then(([b, ps, bs]) => { const m = decodeSprites(b); m.set(ps.name, ps); m.set(bs.name, bs); boot(gl, m, [pc, bc]); })
   .catch((e) => logError(`โหลดสไปรต์ไม่ได้: ${e}`));
+}
+function charDef(id: string | null | undefined): CharDef { return ROSTER.find((d) => d.id === id) ?? ROSTER[0]!; }
 
 function fatal() {
   const d = document.createElement('div');
@@ -67,7 +76,7 @@ function fatal() {
   document.body.append(d);
 }
 
-function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
+function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>, chars: [CharDef, CharDef]) {
   const FONT = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
   let renderer: Renderer;
   let scene: StressScene;
@@ -87,7 +96,7 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
     renderer = new Renderer(gl, FONT, logError);
     const prevTier = scene?.tier;
     const prevPal = scene?.palette.id ?? ((localGet('palette') as 'moon' | 'dawn') || 'moon');
-    scene = new StressScene(renderer, sprites);
+    scene = new StressScene(renderer, sprites, chars);
     scene.setPalette(prevPal);
     scene.setTier(tierMode === 'auto' ? (prevTier ?? auto.tier) : tierMode);
   }
@@ -116,7 +125,7 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
     try { init(); resize(); running = true; logError('webglcontextrestored — สร้าง atlas/buffer/FBO/shader ใหม่แล้ว'); } catch (e) { logError(String(e)); }
   });
 
-  // ---------- อินพุต (ลากเพื่อพาผู้ถือตะเกียงเดิน) ----------
+  // ---------- อินพุต (ลากเพื่อพาตัวละครผู้เล่นเดิน) ----------
   let camera = { x: 28, y: 60 };
   const view = () => {
     const px = Math.floor((canvas.width / VISIBLE_COLS[tablet() ? 'tablet' : 'phone']) * zoom);
@@ -156,7 +165,7 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
 
   // ---------- โหมดเล่น (M2) ----------
   let game: Game | null = null;
-  const menuSel = { mode: (localGet('mode') as Mode) || 'duel', weapon: (localGet('weapon') as WeaponBase) || 'pistol', s: Number(localGet('botS') || 0.5) };
+  const menuSel = { mode: (localGet('mode') as Mode) || 'duel', weapon: (localGet('weapon') as WeaponBase) || 'pistol', s: Number(localGet('botS') || 0.5), char: charDef(localGet('char')).id };
   function showMenu() {
     const m = el('div', 'panel', 'menu');
     const group = (title: string, opts: [string, string | number][], get: () => string | number, set: (v: string) => void) => {
@@ -170,10 +179,14 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
       m.append(h, box);
     };
     const t = document.createElement('h2'); t.textContent = 'สุสานหญ้ากลืน · ทดสอบ M2'; m.append(t);
+    group('ตัวละคร', ROSTER.map((d) => [d.name, d.id] as [string, string]), () => menuSel.char, (v) => { menuSel.char = v; localSet('char', v); });
     group('โหมด', [['ดวลบอต', 'duel'], ['สนามฝึก (ด่าน C)', 'training']], () => menuSel.mode, (v) => { menuSel.mode = v as Mode; localSet('mode', v); });
     group('อาวุธ', [['ปืนพก', 'pistol'], ['ไม้เท้าเวท', 'staff'], ['ลูกซอง', 'shotgun']], () => menuSel.weapon, (v) => { menuSel.weapon = v as WeaponBase; localSet('weapon', v); });
     group('บอต', [['ง่าย', 0.25], ['กลาง', 0.5], ['ยาก', 0.75]], () => menuSel.s, (v) => { menuSel.s = Number(v); localSet('botS', v); });
-    const go = button('เริ่ม', () => { m.remove(); startGame(); });
+    const go = button('เริ่ม', () => {
+      go.disabled = true; go.textContent = 'กำลังโหลดตัวละคร…';
+      prepareChars().then(() => { m.remove(); startGame(); }).catch((e) => { logError(`โหลดตัวละครไม่ได้: ${e}`); go.disabled = false; go.textContent = 'เริ่ม'; });
+    });
     go.className = 'primary';
     const stress = button('ด่าน A (ฉากเครียด)', () => { location.search = '?scene=stress'; });
     const hint = document.createElement('div');
@@ -181,23 +194,41 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
     hint.textContent = `build ${BUILD} · ` + 'จอยซ้าย: ลากสั้นเดิน ลากยาววิ่ง · แผ่นขวา: ลากเล็ง/ยิง · ปุ่มกลิ้ง/สกิล/ยาแยก · PC: WASD+Shift, เมาส์, Space, 1 2, 9';
     m.append(go, stress, hint);
   }
+  /** โหลดสไปรต์ตัวผู้เล่น + สุ่มตัวบอต (ไม่ซ้ำกับผู้เล่น) แล้วใส่ให้ actor 0/1 */
+  async function prepareChars() {
+    const pc = charDef(menuSel.char);
+    const others = ROSTER.filter((d) => d.id !== pc.id);
+    const bc = others[Math.floor(Math.random() * others.length)]!;
+    const [ps, bs] = await Promise.all([loadChar(pc.id), loadChar(bc.id)]);
+    chars = [pc, bc];
+    scene.setActorChar(0, pc, ps); scene.setActorChar(1, bc, bs);
+  }
   function startGame() {
     const W: WeaponBase[] = ['pistol', 'staff', 'shotgun'];
     const seed = Math.floor(Math.random() * 1e9);
     game = new Game(scene, hud, tablet() ? 'tablet' : 'phone', { mode: menuSel.mode, weapon: menuSel.weapon, botWeapon: W[seed % 3]!, s: menuSel.s, seed, level: 10 });
-    game.onExit = () => { game?.destroy(); game = null; exitBtn.remove(); statsBtn.remove(); menuToggle.remove(); buttons.classList.remove('ingame', 'open'); showMenu(); };
+    game.onExit = () => { game?.destroy(); game = null; exitBtn.remove(); statsBtn.remove(); menuToggle.remove(); zoomIn.remove(); zoomOut.remove(); buttons.classList.remove('ingame', 'open'); showMenu(); };
     gateBtn.style.display = 'none';
-    buttons.prepend(menuToggle);
+    buttons.prepend(menuToggle, zoomIn, zoomOut);
     buttons.append(exitBtn);
     if (menuSel.mode === 'training') buttons.append(statsBtn);
     overlay.hidden = true; // ไม่บัง HUD แมตช์ (เปิดได้จากปุ่ม)
     buttons.classList.add('ingame');
-    if (!qs.has('zoom')) zoom = 1.35; // ตัวละครใหญ่ขึ้นในโหมดเล่น
+    if (!qs.has('zoom')) zoom = playZoom(); // ตัวละครใหญ่ขึ้นในโหมดเล่น (ค่าเริ่ม 2.1 ≈ ตัวสูง 1/5 จอ) · ปรับด้วยปุ่ม +/− หรือล้อเมาส์
   }
   const exitBtn = button('ออกจากแมตช์', () => game?.onExit?.());
   // ในแมตช์ปุ่มด้านบนยุบเหลือปุ่มเดียว (ผู้ใช้: เกะกะ)
   const menuToggle = button('☰', () => buttons.classList.toggle('open'));
   menuToggle.classList.add('menuToggle');
+  // ซูมกล้องในแมตช์ (ผู้ใช้ขอ) · ไม่ใช้จีบนิ้ว เพราะสองนิ้วใช้เดิน+เล็งพร้อมกันอยู่แล้ว
+  const ZMIN = 1.2, ZMAX = 3.4;
+  const playZoom = () => Math.min(ZMAX, Math.max(ZMIN, Number(localGet('zoomPlay')) || 2.1));
+  const setZoom = (z: number) => { zoom = Math.min(ZMAX, Math.max(ZMIN, z)); localSet('zoomPlay', zoom.toFixed(2)); };
+  const zoomIn = button('+', () => setZoom(zoom * 1.15));
+  const zoomOut = button('−', () => setZoom(zoom / 1.15));
+  zoomIn.classList.add('menuToggle', 'zoomBtn'); zoomOut.classList.add('menuToggle', 'zoomBtn');
+  zoomIn.title = 'ซูมเข้า'; zoomOut.title = 'ซูมออก';
+  canvas.addEventListener('wheel', (e) => { if (!game) return; e.preventDefault(); setZoom(zoom * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
   const statsBtn = button('สถิติด่าน C', () => game?.toggleStats());
   if (qs.get('scene') !== 'stress') { showMenu(); gateBtn.style.display = 'none'; } else gateBtn.style.display = '';
 
@@ -301,7 +332,7 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
       const bb = scene.bodyBox(i);
       const b0 = toPx(bb.x0, bb.y0), b1 = toPx(bb.x1, bb.y1);
       const r0 = toPx(a.x - 4.5, a.y - 7), r1 = toPx(a.x + 4.5, a.y + 3);
-      return measure(i === 0 ? 'ผู้ถือตะเกียง' : 'หุ่นหน้ากากกันแก๊ส', a.glyphLum, px, W, H, { x0: b0.x, y0: b0.y, x1: b1.x, y1: b1.y }, { x0: r0.x, y0: r0.y, x1: r1.x, y1: r1.y });
+      return measure(a.name, a.glyphLum, px, W, H, { x0: b0.x, y0: b0.y, x1: b1.x, y1: b1.y }, { x0: r0.x, y0: r0.y, x1: r1.x, y1: r1.y });
     });
     const lines = [
       `ด่าน B — contrast (${scene.palette.name}, ท่า ${scene.actors[0]!.anim})`,

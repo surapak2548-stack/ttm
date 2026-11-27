@@ -313,10 +313,10 @@ export class Game {
     const pct = (v: number, mx: number) => `${Math.max(0, Math.min(100, (v / mx) * 100)).toFixed(1)}%`;
     const reload = p.reload >= 0 ? 'รีโหลด…' : `${p.ammo}/${p.weapon.mag}`;
     this.hud.innerHTML =
-      `<div class="bars"><div class="row"><span>ผู้ถือตะเกียง</span><span>${Math.ceil(p.hp)}</span></div>` +
+      `<div class="bars"><div class="row"><span>${this.scene.actors[0]!.name}</span><span>${Math.ceil(p.hp)}</span></div>` +
       `<div class="bar hp"><i style="width:${pct(p.hp, p.hpMax)}"></i></div><div class="bar mp"><i style="width:${pct(p.mp, p.mpMax)}"></i></div>` +
       `<div class="bar st"><i style="width:${pct(p.st, MOVE.staminaMax)}"></i></div><div class="row"><span>${weaponName(p.weapon.base)}</span><span>${reload}</span></div></div>` +
-      `<div class="bars"><div class="row"><span>${this.target ? 'เป้าซ้อม' : 'หุ่นหน้ากาก'}</span><span>${Math.ceil(b.hp)}</span></div>` +
+      `<div class="bars"><div class="row"><span>${this.target ? 'เป้าซ้อม' : this.scene.actors[1]!.name}</span><span>${Math.ceil(b.hp)}</span></div>` +
       `<div class="bar hp"><i style="width:${pct(b.hp, b.hpMax)}"></i></div><div class="row"><span>${fmtTime(this.m.t)}</span><span>${this.bot ? `s ${this.opts.s}` : ''}</span></div></div>`;
     const c = this.controls;
     c.cooldowns = [p.skillCd[0], p.skillCd[1]];

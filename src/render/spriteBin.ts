@@ -1,15 +1,15 @@
-// ไฟล์สไปรต์ที่อบแล้ว (public/sprites.bin) — 6 ไบต์ต่อไมโครเซลล์ (v3)
+// ไฟล์สไปรต์ที่อบแล้ว (public/sprites.bin = ที่กำบัง, public/chars/<id>.bin = ตัวละครละไฟล์) — 6 ไบต์ต่อไมโครเซลล์ (v4)
 // header: 'TTMS' u32, version u16, entries u16
 // entry: nameLen u8, name, x0 f32, y0 f32, cols u16, rows u16, pw f32, ph f32, dirs u8, frames u16, แล้ว (dirs×frames) × [count u16, cells…]
-// cell: ix u8, iy u8, h u8 (/36), normal แบบ octahedral 2×u8, mat u8
+// cell: ix u8, iy u8, h u8 (/HQ = 28 → สูงได้ถึง 9.1 หน่วยโลก ให้คทา/ปีกไม่ถูกตัด), normal แบบ octahedral 2×u8, mat u8
 // gx/gz ไม่ต้องเก็บ: ray ของ bakeView วิ่งในระนาบ x คงที่ → gx = sx และ gz = sy + H_SCALE·h (คำนวณคืนตอนถอด)
 
-import { H_SCALE, cellScreen, type Frame, type Grid, type Mat } from './bake';
+import { H_SCALE, cellScreen, markEdges, type Frame, type Grid, type Mat } from './bake';
 
 export interface SpriteEntry { name: string; grid: Grid; dirs: Frame[][] }
 const MAGIC = 0x534d5454; // 'TTMS'
-const VERSION = 3;
-const HQ = 36;
+const VERSION = 4;
+export const HQ = 28;
 const qu8 = (v: number, s: number) => Math.max(0, Math.min(255, Math.round(v * s)));
 const sgn = (v: number) => (v < 0 ? -1 : 1);
 /** normal → octahedral 2 ไบต์ */
@@ -94,7 +94,7 @@ export function decodeSprites(buf: ArrayBuffer): Map<string, SpriteEntry> {
           cells[c] = { ix, iy, gx: sx, gz: sy + H_SCALE * h, h, nx, ny, nz, mat: dv.getUint8(o + 5) as Mat };
           o += 6;
         }
-        frames.push(cells);
+        frames.push(markEdges(cells, grid.cols));
       }
       dirs.push(frames);
     }

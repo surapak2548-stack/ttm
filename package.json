@@ -12,6 +12,7 @@
   },
   "type": "module",
   "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "@types/node": "^22.20.7",
     "typescript": "^5.9.3",
     "vite": "^6.4.6",

@@ -8,6 +8,8 @@ export const COLS = 16;
 /** ลำดับความหนาแน่น 10 ระดับ (มืด → สว่าง) สำหรับลงเงาด้วยตัวอักษร */
 export const RAMP = [' ', '.', ',', ':', ';', '-', '=', '+', '*', '#', '%', '@'];
 /** กลิฟเส้นหญ้าตามมุม */
+/** ramp ของตัวละคร (เรียงตามพื้นที่หมึก): เห็นเป็นตัวอักษรชัด ไม่ใช่บล็อกสี */
+export const CHAR_RAMP = ['.', ':', '-', '=', '+', '*', 'o', 'e', 'a', '%', '#', '&', '@'];
 export const GRASS = ['|', '/', '\\', '(', ')', 'ı', 'l', '`', ',', "'", '·', '*'];
 export const GROUND = ['.', ',', '`', "'", ':', '·', '_', '~'];
 export const SOLID = ['∩', '▓', '▒', '░', '█', '†', '╫', '┼', '║', '^', '▲', '≡', 'o', 'Ψ', 'Y', '│', '╤', '[', ']', '▄', '▀'];
@@ -18,7 +20,7 @@ export const FULL = '\u0000full';
 
 /** ตัวเลขดาเมจ + กลิฟกระสุน/เขตเตือน */
 export const FX = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '>', '•', '◦', '!', 'x', '^', 'v', '<'];
-const ALL = [...new Set([...RAMP, ...GRASS, ...GROUND, ...SOLID, ...FX, 'A', 'B', 'C', BLOB, FULL])];
+const ALL = [...new Set([...RAMP, ...GRASS, ...GROUND, ...SOLID, ...FX, ...CHAR_RAMP, 'A', 'B', 'C', BLOB, FULL])];
 
 export interface Atlas {
   canvas: HTMLCanvasElement;

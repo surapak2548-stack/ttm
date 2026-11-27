@@ -1,10 +1,14 @@
 // M1: สไปรต์อบจากโมเดลโค้ด + ไฟล์ sprites.bin + ตรรกะวัด contrast ของด่าน B
-import { ANIMS, ANIM_ORDER, CHAR_GRID, FRAME_COUNT, animOffset, bakeCharacter, gasmask, lanternBearer, poses } from '../src/render/bake';
-import { bakeAll } from '../src/render/spriteSet';
-import { decodeSprites, encodeSprites } from '../src/render/spriteBin';
+import { ANIMS, ANIM_ORDER, CHAR_GRID, FRAME_COUNT, H_SCALE, animOffset, poses, type Frame } from '../src/render/bake';
+import { bakeChar, bakeProps, charKey } from '../src/render/spriteSet';
+import { HQ, decodeSprites, encodeSprites } from '../src/render/spriteBin';
+import { ROSTER } from '../src/render/roster';
 import { luminance, ratio, measure } from '../src/debug/contrast';
 import { parseMap } from '../src/scene/map';
 import { propKey } from '../src/render/spriteSet';
+
+// ตัวละครทั้งหมดในรายชื่อ (อบครั้งเดียวใช้ทุกเทสต์ในไฟล์นี้ ~2 นาที)
+const chars: Record<string, Frame[][]> = Object.fromEntries(ROSTER.map((d) => [d.id, bakeChar(d).dirs]));
 
 describe('ท่าทางตัวละคร (G89 ก.3)', () => {
   it('ยืน 2 เดิน 6 วิ่ง 6 กลิ้ง 4 ร่าย 3 โดน 1 ตาย 6 = 28 เฟรม', () => {
@@ -14,9 +18,8 @@ describe('ท่าทางตัวละคร (G89 ก.3)', () => {
     expect(animOffset('death')).toBe(22);
   });
 
-  const chars = { lanternBearer: bakeCharacter(lanternBearer), gasmask: bakeCharacter(gasmask) };
   it.each(Object.keys(chars))('%s: 8 ทิศ × 28 เฟรม ทุกเฟรมมีไมโครเซลล์ และอยู่ในกริด', (k) => {
-    const dirs = chars[k as keyof typeof chars];
+    const dirs = chars[k]!;
     expect(dirs.length).toBe(8);
     for (const d of dirs) {
       expect(d.length).toBe(28);
@@ -30,6 +33,14 @@ describe('ท่าทางตัวละคร (G89 ก.3)', () => {
       }
     }
   });
+  it('รายชื่อตัวละคร: id ไม่ซ้ำ ชื่อไม่ซ้ำ อย่างน้อย 7 ตัว', () => {
+    expect(ROSTER.length).toBeGreaterThanOrEqual(7);
+    expect(new Set(ROSTER.map((d) => d.id)).size).toBe(ROSTER.length);
+    expect(new Set(ROSTER.map((d) => d.name)).size).toBe(ROSTER.length);
+  });
+  it('ความสูงทุกไมโครเซลล์เก็บในไฟล์ได้ไม่ถูกตัด (คทา/ปีก/วงแหวน)', () => {
+    for (const dirs of Object.values(chars)) for (const d of dirs) for (const f of d) for (const c of f) expect(c.h).toBeLessThan(255 / HQ);
+  });
   it('ตัวละครไม่ถูกตัดขอบกริด (ไม่มีไมโครเซลล์ติดแถวบนสุด/คอลัมน์ริม) ทุกเฟรม', () => {
     for (const dirs of Object.values(chars)) for (const d of dirs) for (const f of d) for (const c of f) {
       expect(c.iy).toBeLessThan(CHAR_GRID.rows - 1);
@@ -39,15 +50,18 @@ describe('ท่าทางตัวละคร (G89 ก.3)', () => {
   });
   it('ท่าตายเฟรมสุดท้ายเตี้ยกว่าท่ายืน (ล้มลงจริง)', () => {
     const top = (f: { h: number }[]) => Math.max(...f.map((c) => c.h));
-    const d = chars.lanternBearer[0]!;
-    expect(top(d[animOffset('death') + 5]!)).toBeLessThan(top(d[0]!) * 0.5);
+    for (const dirs of Object.values(chars)) {
+      const d = dirs[0]!;
+      expect(top(d[animOffset('death') + 5]!)).toBeLessThan(top(d[0]!) * 0.5);
+    }
   });
 });
 
-describe('sprites.bin', () => {
-  const entries = bakeAll();
+describe('sprites.bin + chars/<id>.bin', () => {
+  const props = bakeProps();
+  const entries = [...props, bakeChar(ROSTER[0]!)];
   it('มีสไปรต์ครบทุกที่กำบังในผังสนาม', () => {
-    const names = new Set(entries.map((e) => e.name));
+    const names = new Set(props.map((e) => e.name));
     parseMap().obstacles.forEach((o, i) => expect(names.has(propKey(o, i))).toBe(true));
   });
   it('เข้ารหัส/ถอดรหัสแล้วได้ค่าเดิมภายในความละเอียดที่กำหนด', () => {
@@ -60,15 +74,16 @@ describe('sprites.bin', () => {
       expect(g0.length).toBe(f0.length);
       for (let i = 0; i < f0.length; i += 7) {
         expect(Math.abs(g0[i]!.gx - f0[i]!.gx)).toBeLessThanOrEqual(1 / 48 + 1e-9);
-        expect(Math.abs(g0[i]!.h - f0[i]!.h)).toBeLessThanOrEqual(1 / 72 + 1e-9);
+        expect(Math.abs(g0[i]!.h - f0[i]!.h)).toBeLessThanOrEqual(1 / (2 * HQ) + 1e-9);
         expect(g0[i]!.mat).toBe(f0[i]!.mat);
-        expect(Math.abs(g0[i]!.gz - f0[i]!.gz)).toBeLessThanOrEqual(0.7 / 72 + 1e-6); // gz คำนวณคืนจาก sy + 0.7h
+        expect(Math.abs(g0[i]!.gz - f0[i]!.gz)).toBeLessThanOrEqual(H_SCALE / (2 * HQ) + 1e-6); // gz คำนวณคืนจาก sy + H·h
         expect(Math.hypot(g0[i]!.nx - f0[i]!.nx, g0[i]!.ny - f0[i]!.ny, g0[i]!.nz - f0[i]!.nz)).toBeLessThan(0.03); // octahedral 2 ไบต์
       }
     }
   });
-  it('ขนาดไฟล์ไม่เกิน 1.5 MB', () => {
-    expect(encodeSprites(entries).length).toBeLessThan(1.5 * 1024 * 1024);
+  it('ไฟล์ที่กำบังเล็ก (โหลดตอนเปิด) และตัวละครแต่ละไฟล์ไม่เกิน 1.2 MB (โหลด 2 ไฟล์ต่อแมตช์)', () => {
+    expect(encodeSprites(props).length).toBeLessThan(64 * 1024);
+    for (const [id, dirs] of Object.entries(chars)) expect(encodeSprites([{ name: charKey(id), grid: CHAR_GRID, dirs }]).length, id).toBeLessThan(1.2 * 1024 * 1024);
   });
 });
 
