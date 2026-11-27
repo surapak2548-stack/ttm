@@ -5,6 +5,8 @@ import { Renderer } from './render/renderer';
 import { StressScene, TIERS, type Tier } from './scene/stress';
 import { AutoTier, FrameStats, GATE, GateRun, looksLikeLowPower, percentile } from './debug/perf';
 import { VISIBLE_COLS } from './sim/units';
+import { decodeSprites, type SpriteEntry } from './render/spriteBin';
+import { CONTRAST, measure, type ContrastResult } from './debug/contrast';
 
 declare const __BUILD__: string;
 declare const __CHANNEL__: string;
@@ -49,7 +51,10 @@ if (qs.get('debug') === '1') {
 // ---------- WebGL2 ----------
 const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, premultipliedAlpha: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
 if (!gl) fatal();
-else boot(gl);
+else fetch('sprites.bin')
+  .then((r) => { if (!r.ok) throw new Error(`sprites.bin HTTP ${r.status}`); return r.arrayBuffer(); })
+  .then((b) => boot(gl, decodeSprites(b)))
+  .catch((e) => logError(`โหลดสไปรต์ไม่ได้: ${e}`));
 
 function fatal() {
   const d = document.createElement('div');
@@ -60,7 +65,7 @@ function fatal() {
   document.body.append(d);
 }
 
-function boot(gl: WebGL2RenderingContext) {
+function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
   const FONT = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
   let renderer: Renderer;
   let scene: StressScene;
@@ -69,6 +74,7 @@ function boot(gl: WebGL2RenderingContext) {
   let tierMode: 'auto' | Tier = (localGet('tierMode') as 'auto' | Tier) || 'auto';
   let iso = localGet('iso') !== '0';
   let dprOverride = Number(localGet('dpr') || 0);
+  let zoom = Number(qs.get('zoom') || 1);
   const stats = new FrameStats(1000);
   const workStats = new FrameStats(1000);
   let gateWork: number[] = [];
@@ -78,7 +84,9 @@ function boot(gl: WebGL2RenderingContext) {
   function init() {
     renderer = new Renderer(gl, FONT, logError);
     const prevTier = scene?.tier;
-    scene = new StressScene(renderer);
+    const prevPal = scene?.palette.id ?? ((localGet('palette') as 'moon' | 'dawn') || 'moon');
+    scene = new StressScene(renderer, sprites);
+    scene.setPalette(prevPal);
     scene.setTier(tierMode === 'auto' ? (prevTier ?? auto.tier) : tierMode);
   }
   try { init(); } catch (e) { logError(String((e as Error).stack ?? e)); return; }
@@ -109,7 +117,7 @@ function boot(gl: WebGL2RenderingContext) {
   // ---------- อินพุต (ลากเพื่อพาผู้ถือตะเกียงเดิน) ----------
   let camera = { x: 28, y: 60 };
   const view = () => {
-    const px = Math.floor(canvas.width / VISIBLE_COLS[tablet() ? 'tablet' : 'phone']);
+    const px = Math.floor((canvas.width / VISIBLE_COLS[tablet() ? 'tablet' : 'phone']) * zoom);
     return { x: px, y: iso ? px : Math.round(px * 1.6) };
   };
   const toWorld = (cx: number, cy: number) => {
@@ -203,6 +211,15 @@ function boot(gl: WebGL2RenderingContext) {
     row('เงา', check(scene.shadowsOn, (v) => (scene.shadowsOn = v)));
     row('particle', check(scene.particlesOn, (v) => (scene.particlesOn = v)));
     row('หยุดตัวละคร', check(scene.frozen, (v) => (scene.frozen = v)));
+    row('ซูมกล้อง (ดูใกล้)', range(1, 3, 0.25, zoom, (v) => { zoom = v; }));
+    const pal = document.createElement('select');
+    pal.append(new Option('คืนจันทร์ซีด', 'moon', false, scene.palette.id === 'moon'), new Option('รุ่งหมอกควัน', 'dawn', false, scene.palette.id === 'dawn'));
+    pal.onchange = () => { scene.setPalette(pal.value as 'moon' | 'dawn'); localSet('palette', pal.value); };
+    row('palette', pal);
+    row('สาธิตท่าทาง/ทิศ (ด่าน B)', check(scene.showcase, (v) => {
+      scene.showcase = v;
+      if (v) { scene.actors[0]!.x = 27; scene.actors[0]!.y = 46; scene.actors[1]!.x = 31; scene.actors[1]!.y = 46; snapCamera(); }
+    }));
     row('หน่วยจัตุรัส (D8)', check(iso, (v) => { iso = v; localSet('iso', v ? '1' : '0'); }));
     const box = document.createElement('div');
     box.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:6px';
@@ -214,11 +231,39 @@ function boot(gl: WebGL2RenderingContext) {
         setTimeout(() => ext.restoreContext(), 1200);
       }),
       button('ทดสอบรอยเหยียบหายเป็น 0', () => trampleTest()),
+      button('ตรวจ contrast (ด่าน B)', () => { contrastPending = true; }),
       button('อัปเดต/ล้างแคช', () => clearCaches()),
       button('ผลด่าน A ล่าสุด', () => { const r = localGet('ttm-gateA-last'); if (r) { gatePanel.textContent = r; gatePanel.append(button('คัดลอก', () => copyText(r)), button('ปิด', () => gatePanel.classList.remove('open'))); gatePanel.classList.add('open'); } }),
       button('ปิด', () => lab.classList.remove('open')),
     );
     lab.append(box);
+  }
+
+  function snapCamera() { const p = scene.actors[0]!; camera = { x: p.x + 2, y: p.y - 1.5 }; }
+
+  /** ด่าน B: อ่านพิกเซลจริงหลังวาด แล้ววัด contrast ตัวละครเทียบหญ้ารอบตัว */
+  let contrastPending = false;
+  function contrastCheck() {
+    const W = canvas.width, H = canvas.height, v = view();
+    const px = new Uint8Array(W * H * 4);
+    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const toPx = (x: number, y: number) => ({ x: (x - camera.x) * v.x + W / 2, y: (y - camera.y) * v.y + H / 2 });
+    const res: ContrastResult[] = scene.actors.map((a, i) => {
+      const bb = scene.bodyBox(i);
+      const b0 = toPx(bb.x0, bb.y0), b1 = toPx(bb.x1, bb.y1);
+      const r0 = toPx(a.x - 4.5, a.y - 7), r1 = toPx(a.x + 4.5, a.y + 3);
+      return measure(i === 0 ? 'ผู้ถือตะเกียง' : 'หุ่นหน้ากากกันแก๊ส', a.glyphLum, px, W, H, { x0: b0.x, y0: b0.y, x1: b1.x, y1: b1.y }, { x0: r0.x, y0: r0.y, x1: r1.x, y1: r1.y });
+    });
+    const lines = [
+      `ด่าน B — contrast (${scene.palette.name}, ท่า ${scene.actors[0]!.anim})`,
+      ...res.map((r) => `${r.pass ? '✅' : '❌'} ${r.name}: ${r.ratio.toFixed(2)}:1 (เกณฑ์ ≥${CONTRAST.character}) · หญ้ารอบตัว ${r.grass.toFixed(2)}:1 ${r.grassPass ? '✅' : '❌'} (เกณฑ์ ${CONTRAST.grassMin}–${CONTRAST.grassMax})`),
+      `build ${BUILD}`,
+    ];
+    const rep = lines.join('\n');
+    gatePanel.textContent = '';
+    gatePanel.append(document.createTextNode(rep + '\n\n'), button('คัดลอกผล', () => copyText(rep)), button('ปิด', () => gatePanel.classList.remove('open')));
+    gatePanel.classList.add('open');
+    (window as unknown as { __contrast: unknown }).__contrast = res;
   }
 
   /** G91 ข้อ 5.1: หลังเหยียบ 1 ครั้งแล้วรอ 90 tick ทุก texel ต้องเป็น 0 */
@@ -262,6 +307,7 @@ function boot(gl: WebGL2RenderingContext) {
     lastWork = performance.now() - w0;
     workStats.push(lastWork);
     if (gate) gateWork.push(lastWork);
+    if (contrastPending) { contrastPending = false; contrastCheck(); }
     if (trampleCheck >= 0 && scene.ticks >= trampleCheck) {
       const px = renderer.readTrample();
       let max = 0;

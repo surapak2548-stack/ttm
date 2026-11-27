@@ -28,6 +28,7 @@ export interface FrameParams {
   particles: GlyphBatch;
   shadows: { data: Float32Array; count: number };
   grassSize: [number, number];
+  clear?: [number, number, number];
 }
 
 export interface GlyphBatch { data: Float32Array; count: number }
@@ -230,7 +231,7 @@ export class Renderer {
     // 3) จอหลัก
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, W, H);
-    gl.clearColor(0.027, 0.035, 0.05, 1);
+    gl.clearColor(f.clear?.[0] ?? 0.027, f.clear?.[1] ?? 0.035, f.clear?.[2] ?? 0.05, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);

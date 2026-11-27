@@ -5,9 +5,10 @@
     "test": "vitest run",
     "typecheck": "tsc -p .",
     "property": "vite-node tools/property.ts",
-    "dev": "vite",
-    "build": "vite build",
-    "report": "vite-node tools/balance-report.ts"
+    "dev": "vite-node tools/bake-sprites.ts && vite",
+    "build": "vite-node tools/bake-sprites.ts && vite build",
+    "report": "vite-node tools/balance-report.ts",
+    "bake": "vite-node tools/bake-sprites.ts"
   },
   "type": "module",
   "devDependencies": {

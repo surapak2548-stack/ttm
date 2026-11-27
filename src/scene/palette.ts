@@ -1,0 +1,93 @@
+// Palette 2 ชุด (G89 ข.3) — เป็น token ทั้งหมด ฉากเปลี่ยนได้โดยไม่แตะโค้ด render
+
+export type RGB = [number, number, number];
+const hex = (h: string): RGB => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
+const mul = (c: RGB, k: number): RGB => [c[0] * k, c[1] * k, c[2] * k];
+
+export interface Palette {
+  id: 'moon' | 'dawn';
+  name: string;
+  clear: RGB;
+  ambient: RGB;
+  /** แสงจันทร์: มุมทิศ (rad, 0 = แสงมาจากซ้าย) และมุมเงย */
+  moonAz: number;
+  moonElev: number;
+  moonCol: RGB;
+  grassDark: RGB;
+  grassLight: RGB;
+  ground: RGB;
+  sodium: RGB;
+  lantern: RGB;
+  lens: RGB;
+  dust: RGB;
+  fog: { col: RGB; alpha: number } | null;
+  /** สีวัสดุตามลำดับ MAT ใน bake.ts */
+  mats: RGB[];
+}
+
+const MATS: RGB[] = [
+  hex('#c4b6a6'), // cloth เสื้อคลุม
+  hex('#e2c2a6'), // skin
+  hex('#aab3bf'), // metal
+  hex('#ffffff'), // glow (ใช้สีแสงของเจ้าของ)
+  hex('#c8d6cd'), // rubber
+  hex('#d8d6cf'), // sole รองเท้าผ้าใบ
+  hex('#8f9196'), // stone
+  hex('#5f7a4c'), // moss
+  hex('#6a5646'), // wood
+  hex('#9a5a3c'), // rust
+  hex('#9fd8ff'), // glass (เลนส์เรืองแสง)
+  hex('#d9d3c4'), // bone
+];
+
+export const PALETTES: Record<Palette['id'], Palette> = {
+  moon: {
+    id: 'moon',
+    name: 'คืนจันทร์ซีด',
+    clear: hex('#07090d'),
+    ambient: mul(hex('#9FB4D8'), 0.95),
+    moonAz: (-128 * Math.PI) / 180, // จากซ้ายบน
+    moonElev: (38 * Math.PI) / 180,
+    moonCol: hex('#9FB4D8'),
+    grassDark: hex('#22382A'),
+    grassLight: hex('#5E7F52'),
+    ground: hex('#2A241E'),
+    sodium: hex('#FFB347'),
+    lantern: hex('#FF8A3D'),
+    lens: hex('#9fd8ff'),
+    dust: hex('#3a4252'),
+    fog: null,
+    mats: MATS,
+  },
+  dawn: {
+    id: 'dawn',
+    name: 'รุ่งหมอกควัน',
+    clear: hex('#100e14'),
+    ambient: mul(hex('#b4a9c4'), 1.05),
+    moonAz: (-160 * Math.PI) / 180, // ต่ำทางซ้าย → เงายาว
+    moonElev: (17 * Math.PI) / 180,
+    moonCol: hex('#d6c3d8'),
+    grassDark: hex('#2b3a30'),
+    grassLight: hex('#7a8f66'),
+    ground: hex('#2e2830'),
+    sodium: hex('#ffbe6b'),
+    lantern: hex('#ff9a52'),
+    lens: hex('#b8e2ff'),
+    dust: hex('#4a4552'),
+    fog: { col: hex('#8d8199'), alpha: 0.22 },
+    mats: MATS,
+  },
+};
+
+/** ทิศแสงจันทร์ (จากพื้นชี้ไปหาจันทร์) ในพิกัด x ขวา, y ขึ้น, z ลงจอ */
+export function moonDir(p: Palette) {
+  const c = Math.cos(p.moonElev);
+  return { x: Math.cos(p.moonAz) * c, y: Math.sin(p.moonElev), z: Math.sin(p.moonAz) * c };
+}
+/** ทิศเงาบนพื้นต่อความสูง 1 หน่วย */
+export function shadowVec(p: Palette) {
+  const d = moonDir(p);
+  const k = 1 / Math.tan(p.moonElev);
+  const l = Math.hypot(d.x, d.z) || 1;
+  return { x: (-d.x / l) * k, y: (-d.z / l) * k };
+}

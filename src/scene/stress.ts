@@ -1,10 +1,15 @@
-// ฉากเครียดของด่าน A (G89 ก.6): หญ้าระดับสูง + 2 ตัวละครวิ่งแหวกหญ้า + particle เต็ม + เงา + แสงจุด
+// ฉากทดสอบ M0/M1: หญ้าระดับสูง + ตัวละครสไปรต์อบ 2 ตัววิ่งแหวกหญ้า + ที่กำบังลงเงา + particle + เงา + แสงจุด
+// ใช้ทั้งเป็นฉากเครียดของด่าน A (G89 ก.6) และฉากดูลุคของด่าน B (palette 2 ชุด)
 
-import { MICRO_H, MICRO_W, RUN_FRAMES, bake, gasmask, lanternBearer, type BakedSprite } from '../render/bake';
+import { ANIMS, MAT, animOffset, cellScreen, type Anim, type Frame } from '../render/bake';
 import { GLYPH_FLOATS, SHADOW_FLOATS, type FrameParams, type GlyphBatch, type Light, type Renderer } from '../render/renderer';
 import { RAMP } from '../render/atlas';
+import { luminance01 } from '../debug/contrast';
+import type { SpriteEntry } from '../render/spriteBin';
+import { propKey } from '../render/spriteSet';
 import { makeRng } from '../sim/rng';
 import { MAP_H, MAP_W, parseMap, type MapData, type Obstacle } from './map';
+import { PALETTES, moonDir, shadowVec, type Palette, type RGB } from './palette';
 
 export type Tier = 'high' | 'medium' | 'low';
 export interface TierSpec { blades: number; particles: number; dprCap: number; trampleEvery: number; fullShadows: boolean }
@@ -14,65 +19,74 @@ export const TIERS: Record<Tier, TierSpec> = {
   low: { blades: 0.7, particles: 400, dprCap: 2, trampleEvery: 2, fullShadows: false },
 };
 
-// palette 'คืนจันทร์ซีด' (G89 ข.3)
-const hex = (h: string): [number, number, number] => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
-const AMBIENT = hex('#9FB4D8').map((c) => c * 1.0) as [number, number, number];
-const SODIUM = hex('#FFB347');
-const LANTERN = hex('#FF8A3D');
-const LENS = hex('#9fd8ff');
-/** ทิศเงาจันทร์บนพื้น (แสงจากซ้ายบน elevation 38°) */
-const MOON_ELEV = (38 * Math.PI) / 180;
-const SHADOW_VEC = { x: 0.62 / Math.tan(MOON_ELEV), y: 0.78 / Math.tan(MOON_ELEV) };
-const MOON_DIR = (() => { const x = -0.62 * Math.cos(MOON_ELEV), z = -0.78 * Math.cos(MOON_ELEV), y = Math.sin(MOON_ELEV); return { x, y, z }; })();
-
 interface Actor {
-  x: number; y: number; vx: number; vy: number; face: number; phase: number;
-  sprite: BakedSprite; light: { col: [number, number, number]; r: number; i: number; dy: number };
+  x: number; y: number; vx: number; vy: number; face: number;
+  sprite: SpriteEntry; light: { kind: 'lantern' | 'lens'; r: number; i: number };
+  anim: Anim; animT: number;
+  /** ค่าเฉลี่ยความสว่างของสีกลิฟตัวละครในเฟรมล่าสุด (ใช้วัด contrast ด่าน B) */
+  glyphLum: number;
   pathT: number; pathA: number; pathB: number; controlled: boolean; tx: number; ty: number;
 }
+
+interface Prop { o: Obstacle; ax: number; ay: number; sort: number; sprite: SpriteEntry }
+
+/** กล่องกลิฟใหญ่กว่าระยะห่างเล็กน้อย ให้ผิวดูแน่นแบบลงเงาด้วยความหนาแน่นตัวอักษร */
+const GLYPH_OVERLAP = 1.35;
+
+const SHOWCASE: Anim[] = ['idle', 'walk', 'run', 'roll', 'cast', 'hit', 'death'];
 
 export class StressScene {
   map: MapData;
   tier: Tier = 'high';
+  palette: Palette = PALETTES.moon;
   time = 0;
   ticks = 0;
   wind = 1;
   shadowsOn = true;
   particlesOn = true;
   frozen = false;
+  showcase = false;
+  private showT = 0;
   actors: Actor[];
-  private ground: GlyphBatch;
-  private world: GlyphBatch = { data: new Float32Array(16000 * GLYPH_FLOATS), count: 0 };
-  private parts: GlyphBatch = { data: new Float32Array(1600 * GLYPH_FLOATS), count: 0 };
-  private shadows = { data: new Float32Array(8000 * SHADOW_FLOATS), count: 0 };
-  private staticObs: Float32Array; private staticObsCount: number;
-  private staticShadows: Float32Array; private staticShadowCount: number;
-  private pState: Float32Array; // x y vx vy phase glyph
+  props: Prop[];
+  private ground!: GlyphBatch;
+  private world: GlyphBatch = { data: new Float32Array(24000 * GLYPH_FLOATS), count: 0 };
+  private parts: GlyphBatch = { data: new Float32Array(2400 * GLYPH_FLOATS), count: 0 };
+  private shadows = { data: new Float32Array(14000 * SHADOW_FLOATS), count: 0 };
+  private propGlyphs!: GlyphBatch; private propSpans: { sort: number; start: number; count: number }[] = [];
+  private staticShadows!: { data: Float32Array; count: number };
+  private pState: Float32Array;
   grassCount = 0;
   private G: (c: string) => number;
 
-  constructor(private r: Renderer) {
+  constructor(private r: Renderer, private sprites: Map<string, SpriteEntry>) {
     this.G = (c) => r.atlas.id(c);
     this.map = parseMap();
-    const a = bake(lanternBearer, RUN_FRAMES);
-    const b = bake(gasmask, RUN_FRAMES);
+    const get = (k: string) => { const s = sprites.get(k); if (!s) throw new Error(`ไม่มีสไปรต์ ${k} ใน sprites.bin`); return s; };
+    const mkActor = (x: number, y: number, key: string, light: Actor['light'], pathT: number, a: number, b: number): Actor =>
+      ({ x, y, vx: 0, vy: 0, face: 0, sprite: get(key), light, anim: 'idle', animT: 0, glyphLum: 0, pathT, pathA: a, pathB: b, controlled: false, tx: 0, ty: 0 });
     this.actors = [
-      { x: this.map.spawnP.x, y: this.map.spawnP.y, vx: 0, vy: 0, face: 0, phase: 0, sprite: a, light: { col: LANTERN, r: 6.5, i: 1.25, dy: 0 }, pathT: 0, pathA: 0.11, pathB: 0.07, controlled: false, tx: 0, ty: 0 },
-      { x: this.map.spawnB.x, y: this.map.spawnB.y, vx: 0, vy: 0, face: 0, phase: 0, sprite: b, light: { col: LENS, r: 3.5, i: 0.7, dy: -2 }, pathT: 2.1, pathA: 0.09, pathB: 0.13, controlled: false, tx: 0, ty: 0 },
+      mkActor(this.map.spawnP.x, this.map.spawnP.y, 'char:lanternBearer', { kind: 'lantern', r: 7, i: 1.3 }, 0, 0.11, 0.07),
+      mkActor(this.map.spawnB.x, this.map.spawnB.y, 'char:gasmask', { kind: 'lens', r: 3.5, i: 0.7 }, 2.1, 0.09, 0.13),
     ];
-    this.ground = this.buildGround();
-    const so = this.buildObstacles();
-    this.staticObs = so.glyphs; this.staticObsCount = so.count;
-    this.staticShadows = so.shadows; this.staticShadowCount = so.shadowCount;
-    this.pState = new Float32Array(1600 * 6);
+    this.props = this.map.obstacles.map((o, i) => ({ o, ax: o.x + o.w / 2, ay: o.y + o.h / 2, sort: o.y + o.h, sprite: get(propKey(o, i)) }));
+    this.pState = new Float32Array(2400 * 6);
+    this.setPalette('moon');
     this.setTier('high');
+  }
+
+  setPalette(id: Palette['id']) {
+    this.palette = PALETTES[id];
+    this.ground = this.buildGround();
+    this.buildProps();
+    if (this.grassCount) this.buildGrass(TIERS[this.tier].blades);
   }
 
   setTier(t: Tier) {
     this.tier = t;
     this.buildGrass(TIERS[t].blades);
     const rng = makeRng(99);
-    for (let i = 0; i < 1600; i++) {
+    for (let i = 0; i < 2400; i++) {
       this.pState.set([rng.range(0, MAP_W), rng.range(0, MAP_H), rng.range(-0.3, 0.3), rng.range(-0.5, -0.1), rng.range(0, 6.28), rng.int(3)], i * 6);
     }
   }
@@ -82,19 +96,21 @@ export class StressScene {
     return null;
   }
 
-  /** หญ้าเส้นใยแบบ seeded: เส้นละ 2–4 กลิฟ (หญ้ารก 4–5) ≈ 5.5 กลิฟต่อเซลล์ที่ระดับสูง */
+  /** หญ้าเส้นใยแบบ seeded: เส้นละ 2–4 กลิฟ (หญ้ารก 4–5) ทิศเป็นกระแสต่อเนื่อง */
   buildGrass(bladesPerCell: number) {
     const rng = makeRng(1234);
-    const buf = new ArrayBuffer(40000 * 16);
+    const MAX = 44000;
+    const buf = new ArrayBuffer(MAX * 16);
     const f32 = new Float32Array(buf);
     const u8 = new Uint8Array(buf);
+    const P = this.palette;
     let n = 0;
-    const push = (x: number, y: number, seg: number, len: number, lean: number, ph: number, c: [number, number, number, number]) => {
-      if (n >= 40000) return;
+    const push = (x: number, y: number, seg: number, len: number, lean: number, ph: number, c: number[]) => {
+      if (n >= MAX) return;
       f32[n * 4] = x; f32[n * 4 + 1] = y;
       const o = n * 16 + 8;
       u8[o] = seg; u8[o + 1] = len; u8[o + 2] = lean; u8[o + 3] = ph;
-      u8[o + 4] = c[0]; u8[o + 5] = c[1]; u8[o + 6] = c[2]; u8[o + 7] = c[3];
+      u8[o + 4] = c[0]!; u8[o + 5] = c[1]!; u8[o + 6] = c[2]!; u8[o + 7] = c[3]!;
       n++;
     };
     for (let cy = 0; cy < MAP_H; cy++) for (let cx = 0; cx < MAP_W; cx++) {
@@ -106,14 +122,11 @@ export class StressScene {
         const x = cx + rng.next(), y = cy + rng.next();
         if (this.blocked(x, y, 0.1)) continue;
         const len = tall ? 4 + rng.int(2) : 2 + rng.int(3);
-        // ทิศหญ้าเป็นกระแสต่อเนื่อง (เหมือนลมพัด/ถูกแหวก) + สุ่มเล็กน้อย; ช่วงมุม ±1.4 rad
         const flow = 0.75 * Math.sin(x * 0.09 + y * 0.13) + 0.45 * Math.sin(y * 0.21 - x * 0.07 + 1.3) + (rng.next() - 0.5) * 0.35;
         const lean = Math.max(0, Math.min(255, Math.floor(128 + (flow / 1.4) * 127)));
-        const ph = rng.int(256);
-        const g = 0.35 + rng.next() * 0.65;
-        // หญ้า #22382A → #5E7F52
-        const col: [number, number, number, number] = [Math.round(60 + 90 * g), Math.round(100 + 110 * g), Math.round(70 + 60 * g), 240];
-        for (let s = 0; s < len; s++) push(x, y, s, len, lean, ph, col);
+        const g = rng.next();
+        const c = P.grassDark.map((d, k) => Math.round(Math.min(1, (d + (P.grassLight[k]! - d) * g) * 2.6) * 255));
+        for (let s = 0; s < len; s++) push(x, y, s, len, lean, rng.int(256), [...c, 240]);
       }
       if (rng.next() < 1 / 6) push(cx + rng.next(), cy + rng.next(), 255, 1, 128, rng.int(256), [200, 215, 235, 200]);
     }
@@ -121,7 +134,7 @@ export class StressScene {
     this.r.setGrass(buf.slice(0, n * 16), n);
   }
 
-  private glyph(b: { data: Float32Array; count: number }, x: number, y: number, w: number, h: number, g: number, lit: number, c: [number, number, number, number]) {
+  private glyph(b: GlyphBatch, x: number, y: number, w: number, h: number, g: number, lit: number, c: [number, number, number, number]) {
     const o = b.count * GLYPH_FLOATS;
     if (o + GLYPH_FLOATS > b.data.length) return;
     b.data[o] = x; b.data[o + 1] = y; b.data[o + 2] = w; b.data[o + 3] = h; b.data[o + 4] = g; b.data[o + 5] = lit;
@@ -135,58 +148,53 @@ export class StressScene {
     const rows = Math.ceil(MAP_H / 1.615);
     const b = { data: new Float32Array(MAP_W * rows * GLYPH_FLOATS), count: 0 };
     const gl = ['.', ',', '`', "'", ':', '·', '_', '~'];
+    const gc = this.palette.ground;
     for (let r = 0; r < rows; r++) for (let c = 0; c < MAP_W; c++) {
       if (rng.next() < 0.45) continue;
-      const g = this.G(gl[rng.int(gl.length)]!);
-      const v = 0.12 + rng.next() * 0.1;
-      this.glyph(b, c + 0.5, r * 1.615 + 0.8, 0.9, 1.4, g, 1, [v * 1.3, v * 1.1, v * 0.9, 1]);
+      const v = 0.8 + rng.next() * 0.6;
+      this.glyph(b, c + 0.5, r * 1.615 + 0.8, 0.9, 1.4, this.G(gl[rng.int(gl.length)]!), 1, [gc[0] * v * 1.6, gc[1] * v * 1.6, gc[2] * v * 1.6, 1]);
     }
     return b;
   }
 
-  /** ที่กำบัง: กลิฟหยาบ + หน้าด้านหน้าตามความสูง + เงาคงที่ (อบครั้งเดียวต่อสนาม) */
-  private buildObstacles() {
-    const glyphs = { data: new Float32Array(15000 * GLYPH_FLOATS), count: 0 };
-    const shadows = { data: new Float32Array(7000 * SHADOW_FLOATS), count: 0 };
-    const rng = makeRng(5);
-    const pick = (o: Obstacle, top: boolean): string => {
-      switch (o.kind) {
-        case 'wall': return top ? '▀' : '▓';
-        case 'stone': return top ? '∩' : rng.next() < 0.15 ? '†' : '▓';
-        case 'crypt': return top ? (rng.next() < 0.5 ? '^' : '▲') : rng.next() < 0.2 ? '║' : '▒';
-        case 'fence': return rng.next() < 0.3 ? '┼' : '╫';
-        case 'hearse': return top ? '▄' : rng.next() < 0.3 ? '≡' : '▒';
-        case 'tree': return top ? (rng.next() < 0.5 ? 'Ψ' : 'Y') : '║';
-        case 'lamp': return top ? '╤' : '│';
-        case 'angel': return top ? '^' : '▓';
-      }
-    };
-    const COL: Record<string, [number, number, number, number]> = {
-      wall: [0.42, 0.42, 0.46, 1], stone: [0.62, 0.62, 0.66, 1], crypt: [0.5, 0.48, 0.5, 1], fence: [0.45, 0.42, 0.4, 1],
-      hearse: [0.36, 0.36, 0.4, 1], tree: [0.35, 0.3, 0.26, 1], lamp: [0.55, 0.52, 0.45, 1], angel: [0.7, 0.7, 0.72, 1],
-    };
-    for (const o of this.map.obstacles) {
-      const face = Math.min(3.2, o.height * 0.9);
-      for (let y = o.y; y < o.y + o.h - 0.01; y += 0.5) for (let x = o.x; x < o.x + o.w - 0.01; x += 0.5) {
-        this.glyph(glyphs, x + 0.25, y + 0.25 - face, 0.5, 0.75, this.G(pick(o, true)), 1, COL[o.kind]!);
-        // เงาคงที่ตามความสูง (หนึ่งชุดต่อ 1×1 เซลล์)
-        if ((x - o.x) % 1 === 0 && (y - o.y) % 1 === 0) {
-          const steps = Math.max(1, Math.ceil(o.height / 1.2));
-          for (let k = 0; k <= steps; k++) {
-            const hh = (o.height * k) / steps;
-            const s = shadows.count * SHADOW_FLOATS;
-            if (s + 4 <= shadows.data.length) { shadows.data.set([x + 0.5 + SHADOW_VEC.x * hh, y + 0.5 + SHADOW_VEC.y * hh, 0.85, 0.9], s); shadows.count++; }
-          }
+  /** ลงแสงจันทร์ต่อไมโครเซลล์ → ความหนาแน่นตัวอักษร + สี (แสงจุดคูณเพิ่มใน shader) */
+  private shade(nx: number, ny: number, nz: number, base: RGB, boost = 0): { g: number; col: [number, number, number, number] } {
+    const md = moonDir(this.palette);
+    const ndl = Math.max(0, nx * md.x + ny * md.y + nz * md.z);
+    const L = Math.min(1, 0.32 + ndl * 0.75 + boost);
+    const g = this.G(RAMP[Math.min(RAMP.length - 1, 2 + Math.floor(L * (RAMP.length - 2.01)))]!);
+    const k = 0.45 + ndl * 0.7 + boost;
+    return { g, col: [base[0] * k, base[1] * k, base[2] * k, 1] };
+  }
+
+  /** ที่กำบัง: ลงแสงจันทร์ครั้งเดียวต่อ palette · เงาคงที่จากความสูงของไมโครเซลล์ */
+  private buildProps() {
+    const P = this.palette;
+    const sv = shadowVec(P);
+    const b: GlyphBatch = { data: new Float32Array(20000 * GLYPH_FLOATS), count: 0 };
+    const sh = { data: new Float32Array(10000 * SHADOW_FLOATS), count: 0 };
+    this.propSpans = [];
+    for (const pr of [...this.props].sort((a, c) => a.sort - c.sort)) {
+      const start = b.count;
+      const cells = pr.sprite.dirs[0]![0]!;
+      for (const c of cells) {
+        const { sx, sy } = cellScreen(pr.sprite.grid, c.ix, c.iy);
+        if (c.mat === MAT.glow) {
+          const gc = pr.o.kind === 'lamp' ? P.sodium : [0.85, 0.92, 1] as RGB;
+          this.glyph(b, pr.ax + sx, pr.ay + sy, pr.sprite.grid.pw * GLYPH_OVERLAP, pr.sprite.grid.ph * GLYPH_OVERLAP, this.G('@'), 0, [gc[0], gc[1], gc[2], 1]);
+          continue;
+        }
+        const s = this.shade(c.nx, c.ny, c.nz, P.mats[c.mat] ?? [0.5, 0.5, 0.5]);
+        this.glyph(b, pr.ax + sx, pr.ay + sy, pr.sprite.grid.pw * GLYPH_OVERLAP, pr.sprite.grid.ph * GLYPH_OVERLAP, s.g, 2, s.col);
+        if (c.h > 0.25 && (c.ix + c.iy) % 2 === 0) {
+          const o = sh.count * SHADOW_FLOATS;
+          if (o + 4 <= sh.data.length) { sh.data.set([pr.ax + c.gx + sv.x * c.h, pr.ay + c.gz + sv.y * c.h, 0.42, 0.9], o); sh.count++; }
         }
       }
-      // หน้าด้านหน้า (แถวล่างของ footprint ยืดขึ้นตามความสูง)
-      const yb = o.y + o.h;
-      for (let x = o.x; x < o.x + o.w - 0.01; x += 0.5) for (let fy = 0; fy < face; fy += 0.5) {
-        const c = COL[o.kind]!;
-        this.glyph(glyphs, x + 0.25, yb - fy - 0.25, 0.5, 0.75, this.G(pick(o, false)), 1, [c[0] * 0.75, c[1] * 0.75, c[2] * 0.75, 1]);
-      }
+      this.propSpans.push({ sort: pr.sort, start, count: b.count - start });
     }
-    return { glyphs: glyphs.data, count: glyphs.count, shadows: shadows.data, shadowCount: shadows.count };
+    this.propGlyphs = b;
+    this.staticShadows = sh;
   }
 
   setTarget(i: number, x: number, y: number, on: boolean) {
@@ -198,7 +206,8 @@ export class StressScene {
   step(dt: number) {
     this.time += dt;
     this.ticks++;
-    if (this.frozen) { for (const a of this.actors) { a.vx = 0; a.vy = 0; } return; }
+    if (this.showcase) { this.stepShowcase(dt); return; }
+    if (this.frozen) { for (const a of this.actors) { a.vx = 0; a.vy = 0; a.animT += dt; a.anim = 'idle'; } return; }
     for (const a of this.actors) {
       let tx: number, ty: number;
       if (a.controlled) { tx = a.tx; ty = a.ty; }
@@ -214,70 +223,112 @@ export class StressScene {
       if (this.blocked(nx, a.y, 0.45)) nx = a.x;
       if (this.blocked(nx, ny, 0.45)) ny = a.y;
       a.x = Math.max(2.5, Math.min(MAP_W - 2.5, nx)); a.y = Math.max(2.5, Math.min(MAP_H - 2.5, ny));
-      if (sp > 0.5) {
-        a.face = ((Math.round(Math.atan2(-a.vx, a.vy) / (Math.PI / 4)) % 8) + 8) % 8;
-        a.phase += dt * sp * 1.6;
-      }
+      const next: Anim = sp > 6.2 ? 'run' : sp > 0.5 ? 'walk' : 'idle';
+      if (next !== a.anim) { a.anim = next; a.animT = 0; }
+      a.animT += dt;
+      if (sp > 0.5) a.face = ((Math.round(Math.atan2(-a.vx, a.vy) / (Math.PI / 4)) % 8) + 8) % 8;
     }
+  }
+
+  /** ด่าน B: ยืนนิ่ง หมุนทีละทิศ และเล่นทุกท่า */
+  private stepShowcase(dt: number) {
+    this.showT += dt;
+    const k = Math.floor(this.showT / 1.6);
+    const anim = SHOWCASE[k % SHOWCASE.length]!;
+    for (const a of this.actors) {
+      a.vx = 0; a.vy = 0;
+      if (a.anim !== anim) { a.anim = anim; a.animT = 0; }
+      a.animT += dt;
+      a.face = Math.floor(k / SHOWCASE.length) % 8;
+    }
+  }
+
+  /** กรอบลำตัวจริงของเฟรมปัจจุบัน (หน่วยโลก) ใช้วัด contrast ด่าน B */
+  bodyBox(i: number) {
+    const a = this.actors[i]!;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const c of this.frameOf(a)) {
+      const { sx, sy } = cellScreen(a.sprite.grid, c.ix, c.iy);
+      x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy);
+    }
+    const sw = (x1 - x0) * 0.15, sh = (y1 - y0) * 0.08;
+    return { x0: a.x + x0 + sw, y0: a.y + y0 + sh, x1: a.x + x1 - sw, y1: a.y + y1 - sh };
+  }
+
+  private frameOf(a: Actor): Frame {
+    const A = ANIMS[a.anim];
+    let i = Math.floor(a.animT * A.fps);
+    i = A.loop ? i % A.frames : Math.min(A.frames - 1, i);
+    return a.sprite.dirs[a.face]![animOffset(a.anim) + i]!;
   }
 
   frameParams(cam: { x: number; y: number }, pxPerUnit: { x: number; y: number }, viewUnits: { w: number; h: number }, frameTicks: number): FrameParams {
     const T = TIERS[this.tier];
-    // แสงจุด
+    const P = this.palette;
     const lights: Light[] = [];
     for (const l of this.map.lamps) {
       const fl = 0.85 + 0.15 * Math.sin(this.time * 13 + l.x) * Math.sin(this.time * 3.1 + l.y);
-      lights.push({ x: l.x, y: l.y + 1.5, r: 10, i: 1.1 * fl, col: SODIUM });
+      lights.push({ x: l.x + 0.6, y: l.y + 0.3, r: 10, i: 1.1 * fl, col: P.sodium });
     }
-    for (const o of this.map.obstacles) if (o.kind === 'hearse') lights.push({ x: o.x + 0.5, y: o.y + o.h + 0.5, r: 5, i: 0.5 + 0.3 * (Math.sin(this.time * 7) > 0.6 ? 1 : 0), col: [0.8, 0.9, 1] });
-    for (const a of this.actors) lights.push({ x: a.x - 0.6, y: a.y + a.light.dy * 0.2, r: a.light.r, i: a.light.i, col: a.light.col });
+    for (const o of this.map.obstacles) if (o.kind === 'hearse') lights.push({ x: o.x + 0.2, y: o.y + o.h + 0.6, r: 5, i: 0.45 + 0.3 * (Math.sin(this.time * 7) > 0.6 ? 1 : 0), col: [0.8, 0.9, 1] });
+    for (const a of this.actors) lights.push({ x: a.x - 0.9, y: a.y + 0.2, r: a.light.r, i: a.light.i, col: a.light.kind === 'lantern' ? P.lantern : P.lens });
 
-    // world batch: ที่กำบัง + สไปรต์ (เรียงตาม y แบบง่าย: ที่กำบังก่อน แล้วสไปรต์)
-    this.world.data.set(this.staticObs.subarray(0, this.staticObsCount * GLYPH_FLOATS));
-    this.world.count = this.staticObsCount;
-    this.shadows.data.set(this.staticShadows.subarray(0, this.staticShadowCount * SHADOW_FLOATS));
-    this.shadows.count = this.staticShadowCount;
-    const sorted = [...this.actors].sort((p, q) => p.y - q.y);
-    for (const a of sorted) this.drawActor(a, lights, T.fullShadows);
+    // world: ที่กำบัง + ตัวละคร เรียงตามขอบล่าง (y)
+    this.world.count = 0;
+    this.shadows.data.set(this.staticShadows.data.subarray(0, this.staticShadows.count * SHADOW_FLOATS));
+    this.shadows.count = this.staticShadows.count;
+    const actors = [...this.actors].sort((p, q) => p.y - q.y);
+    let ai = 0;
+    for (const span of this.propSpans) {
+      while (ai < actors.length && actors[ai]!.y < span.sort) this.drawActor(actors[ai++]!, lights, T.fullShadows);
+      this.world.data.set(this.propGlyphs.data.subarray(span.start * GLYPH_FLOATS, (span.start + span.count) * GLYPH_FLOATS), this.world.count * GLYPH_FLOATS);
+      this.world.count += span.count;
+    }
+    while (ai < actors.length) this.drawActor(actors[ai++]!, lights, T.fullShadows);
 
-    // particle
+    // particle + หมอกต่ำ
     this.parts.count = 0;
+    const x0 = cam.x - viewUnits.w / 2, y0 = cam.y - viewUnits.h / 2;
+    const wrap = (v: number, a: number, w: number) => a + ((((v - a) % w) + w) % w);
     if (this.particlesOn) {
-      const n = T.particles;
       const gs = [this.G('·'), this.G('.'), this.G('*')];
-      const x0 = cam.x - viewUnits.w / 2, y0 = cam.y - viewUnits.h / 2;
-      for (let i = 0; i < n; i++) {
-        const p = i * 6;
-        const s = this.pState;
-        let x = s[p]! + s[p + 2]! * this.time + Math.sin(this.time * 0.6 + s[p + 4]!) * 0.6;
-        let y = s[p + 1]! + s[p + 3]! * this.time;
-        x = x0 + ((((x - x0) % viewUnits.w) + viewUnits.w) % viewUnits.w);
-        y = y0 + ((((y - y0) % viewUnits.h) + viewUnits.h) % viewUnits.h);
+      for (let i = 0; i < T.particles; i++) {
+        const p = i * 6, s = this.pState;
+        const x = wrap(s[p]! + s[p + 2]! * this.time + Math.sin(this.time * 0.6 + s[p + 4]!) * 0.6, x0, viewUnits.w);
+        const y = wrap(s[p + 1]! + s[p + 3]! * this.time, y0, viewUnits.h);
         const tw = 0.4 + 0.6 * Math.max(0, Math.sin(this.time * 2 + s[p + 4]! * 3));
         const warm = i % 7 === 0;
-        this.glyph(this.parts, x, y, 0.35, 0.5, gs[s[p + 5]!]!, 0, warm ? [0.55 * tw, 0.32 * tw, 0.12 * tw, 0] : [0.22 * tw, 0.26 * tw, 0.32 * tw, 0]);
+        const c = warm ? [0.55, 0.32, 0.12] : P.dust;
+        this.glyph(this.parts, x, y, 0.35, 0.5, gs[s[p + 5]!]!, 0, [c[0]! * tw, c[1]! * tw, c[2]! * tw, 0]);
+      }
+    }
+    if (P.fog) {
+      const g = this.G('░');
+      for (let i = 0; i < 260; i++) {
+        const s = this.pState, p = i * 6;
+        const x = wrap(s[p]! * 1.7 + this.time * (0.25 + (i % 5) * 0.05), x0, viewUnits.w);
+        const y = wrap(s[p + 1]! * 1.3, y0, viewUnits.h);
+        const a = P.fog.alpha * (0.5 + 0.5 * Math.sin(this.time * 0.3 + i));
+        this.glyph(this.parts, x, y, 2.2, 1.4, g, 0, [P.fog.col[0] * a, P.fog.col[1] * a, P.fog.col[2] * a, 0]);
       }
     }
 
     const stamps = this.actors.map((a) => ({ x: a.x, y: a.y, r: 1.0, s: Math.hypot(a.vx, a.vy) > 0.5 ? 1 : 0.6 }));
-    const updateTrample = this.ticks % T.trampleEvery === 0 || T.trampleEvery === 1;
     return {
-      cam, pxPerUnit, time: this.time, wind: this.wind, ambient: AMBIENT, lights, shadowsOn: this.shadowsOn,
-      ticks: frameTicks * (T.trampleEvery === 1 ? 1 : T.trampleEvery), stamps, updateTrample,
-      ground: this.ground, world: this.world, particles: this.parts, shadows: this.shadows, grassSize: [0.42, 0.62],
+      cam, pxPerUnit, time: this.time, wind: this.wind, ambient: P.ambient, lights, shadowsOn: this.shadowsOn,
+      ticks: frameTicks * T.trampleEvery, stamps, updateTrample: T.trampleEvery === 1 || this.ticks % T.trampleEvery === 0,
+      ground: this.ground, world: this.world, particles: this.parts, shadows: this.shadows, grassSize: [0.42, 0.62], clear: P.clear,
     };
   }
 
   /** ลงแสงต่อไมโครเซลล์: ambient + จันทร์ (n·L) + แสงจุด → เลือกกลิฟจาก ramp ความหนาแน่น */
   private drawActor(a: Actor, lights: Light[], fullShadow: boolean) {
-    const frames = a.sprite.dirs[a.face]!;
-    const moving = Math.hypot(a.vx, a.vy) > 0.5;
-    const fi = moving ? Math.floor((a.phase / (Math.PI * 2)) * frames.length) % frames.length : 0;
-    const cells = frames[fi]!;
-    const MAT: [number, number, number][] = [[0.62, 0.56, 0.5], [0.95, 0.8, 0.68], [0.8, 0.84, 0.9], [1, 1, 1], [0.55, 0.62, 0.58], [0.6, 0.6, 0.64]];
-    const emiss = a.light.col;
-    // วงฐานบอกฮิตบ็อกซ์ + เงาสัมผัส
-    this.glyph(this.world, a.x, a.y + 0.05, 1.2, 0.8, this.G('·'), 2, [0.25, 0.25, 0.25, 0.5]);
+    const P = this.palette;
+    const sv = shadowVec(P);
+    const md = moonDir(P);
+    const cells = this.frameOf(a);
+    const emiss = a.light.kind === 'lantern' ? P.lantern : P.lens;
+    this.glyph(this.world, a.x, a.y + 0.05, 1.2, 0.8, this.G('·'), 2, [0.25, 0.25, 0.25, 0.5]); // วงฐานบอกฮิตบ็อกซ์
     const sh = this.shadows;
     const pushShadow = (x: number, y: number, r: number, s: number) => {
       const o = sh.count * SHADOW_FLOATS;
@@ -285,33 +336,39 @@ export class StressScene {
       sh.data[o] = x; sh.data[o + 1] = y; sh.data[o + 2] = r; sh.data[o + 3] = s; sh.count++;
     };
     pushShadow(a.x, a.y, 0.9, 1);
+    let lumSum = 0, lumN = 0;
     for (const c of cells) {
+      const { sx, sy } = cellScreen(a.sprite.grid, c.ix, c.iy);
       const wx = a.x + c.gx, wy = a.y + c.gz;
-      const lum = 0.3 + Math.max(0, c.nx * MOON_DIR.x + c.ny * MOON_DIR.y + c.nz * MOON_DIR.z) * 0.75;
-      let lr = lum * 0.8, lg = lum * 0.9, lb = lum * 1.1;
+      if (c.mat === MAT.glow || c.mat === MAT.glass) {
+        const e = c.mat === MAT.glass ? P.lens : emiss;
+        this.glyph(this.world, a.x + sx, a.y + sy, a.sprite.grid.pw * GLYPH_OVERLAP, a.sprite.grid.ph * GLYPH_OVERLAP, this.G(c.mat === MAT.glass ? 'o' : '@'), 0, [e[0] * 1.2, e[1] * 1.2, e[2] * 1.2, 1]);
+        continue;
+      }
+      const ndl = Math.max(0, c.nx * md.x + c.ny * md.y + c.nz * md.z);
+      // ตัวละครต้องอ่านออกเหนือหญ้า (ด่าน B ≥ 4.5:1): แสงพื้น 0.5 + จันทร์ + ขอบสว่าง (rim) ด้านที่หันออกจากกล้อง
+      const rim = Math.max(0, 1 - Math.abs(c.nz)) * 0.35;
+      let lr = P.ambient[0] * (0.7 + ndl * 0.8 + rim), lg = P.ambient[1] * (0.7 + ndl * 0.8 + rim), lb = P.ambient[2] * (0.7 + ndl * 0.8 + rim);
+      let pl = 0; // แสงจุดที่ตกกระทบ (ใช้กำหนดความหนาแน่นตัวอักษร)
       for (const l of lights) {
         const dx = l.x - wx, dy = l.y - wy, dz = 1.2 - c.h;
         const d = Math.hypot(dx, dy, dz);
         if (d > l.r) continue;
         const f = (1 - d / l.r) ** 2 * l.i;
-        const ndl = Math.max(0.15, (c.nx * dx + c.ny * dz + c.nz * dy) / (d || 1));
-        lr += l.col[0] * f * ndl; lg += l.col[1] * f * ndl; lb += l.col[2] * f * ndl;
+        const ndl2 = Math.max(0.15, (c.nx * dx + c.ny * dz + c.nz * dy) / (d || 1));
+        lr += l.col[0] * f * ndl2; lg += l.col[1] * f * ndl2; lb += l.col[2] * f * ndl2;
+        pl += f * ndl2;
       }
-      let col: [number, number, number, number];
-      let g: number;
-      if (c.mat === 3) {
-        col = [emiss[0] * 1.2, emiss[1] * 1.2, emiss[2] * 1.2, 1];
-        g = this.G('@');
-      } else {
-        const m = MAT[c.mat]!;
-        // ความหนาแน่นตัวอักษรตามความสว่าง (ด้านมืดยังเป็นตัวบางแต่ไม่หายไป)
-        const L = Math.min(1, 0.3 + ((lr + lg + lb) / 3) * 0.8);
-        g = this.G(RAMP[Math.min(RAMP.length - 1, 2 + Math.floor(L * (RAMP.length - 2.01)))]!);
-        col = [Math.min(1, m[0] * (0.7 + lr * 1.2)), Math.min(1, m[1] * (0.7 + lg * 1.2)), Math.min(1, m[2] * (0.7 + lb * 1.2)), 1];
-      }
-      this.glyph(this.world, a.x + c.sx, a.y + c.sy, MICRO_W * 1.05, MICRO_H * 1.05, g, 0, col);
-      if (fullShadow && c.h > 0.2) pushShadow(wx + SHADOW_VEC.x * c.h, wy + SHADOW_VEC.y * c.h, 0.32, 0.85);
+      const m = P.mats[c.mat] ?? [0.5, 0.5, 0.5];
+      // ความหนาแน่นตัวอักษร = ทิศแสง (จันทร์ + แสงจุด) → ด้านมืดเป็นตัวบาง ด้านสว่างเป็นตัวทึบ (สียังสว่างพอให้อ่านออก)
+      const L = Math.min(1, 0.55 + ndl * 0.45 + rim * 0.35 + pl * 0.6);
+      const g = this.G(RAMP[Math.min(RAMP.length - 1, 2 + Math.floor(L * (RAMP.length - 2.01)))]!);
+      const col: [number, number, number, number] = [Math.min(1, m[0] * (0.95 + lr * 1.5)), Math.min(1, m[1] * (0.95 + lg * 1.5)), Math.min(1, m[2] * (0.95 + lb * 1.5)), 1];
+      this.glyph(this.world, a.x + sx, a.y + sy, a.sprite.grid.pw * GLYPH_OVERLAP, a.sprite.grid.ph * GLYPH_OVERLAP, g, 0, col);
+      lumSum += luminance01(col[0], col[1], col[2]); lumN++;
+      if (fullShadow && c.h > 0.2 && (c.ix + c.iy) % 2 === 0) pushShadow(wx + sv.x * c.h, wy + sv.y * c.h, 0.36, 0.85);
     }
-    if (!fullShadow) pushShadow(a.x + SHADOW_VEC.x * 1.6, a.y + SHADOW_VEC.y * 1.6, 1.4, 0.8);
+    a.glyphLum = lumN ? lumSum / lumN : 0;
+    if (!fullShadow) pushShadow(a.x + sv.x * 1.6, a.y + sv.y * 1.6, 1.4, 0.8);
   }
 }

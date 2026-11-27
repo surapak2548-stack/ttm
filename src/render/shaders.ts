@@ -121,7 +121,7 @@ void main() {
   vec2 w = mid + (corner - 0.5) * uSize;
   gl_Position = vec4(toClip(w), 0.0, 1.0);
   vUV = atlasUV(g, corner);
-  float shade = mix(0.55, 1.15, (seg + 1.0) / blen) * (1.0 - 0.4 * t0);
+  float shade = mix(0.75, 1.4, (seg + 1.0) / blen) * (1.0 - 0.4 * t0);
   vColor = vec4(aColor.rgb * shade * lightAt(mid, 1.0), aColor.a);
 }`;
 
