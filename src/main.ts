@@ -178,7 +178,7 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
     const stress = button('ด่าน A (ฉากเครียด)', () => { location.search = '?scene=stress'; });
     const hint = document.createElement('div');
     hint.style.cssText = 'margin-top:8px;color:var(--dim);white-space:normal';
-    hint.textContent = 'จอยซ้าย: ลากสั้นเดิน ลากยาววิ่ง · แผ่นขวา: ลากเล็ง/ยิง · ปุ่มกลิ้ง/สกิล/ยาแยก · PC: WASD+Shift, เมาส์, Space, 1 2, 9';
+    hint.textContent = `build ${BUILD} · ` + 'จอยซ้าย: ลากสั้นเดิน ลากยาววิ่ง · แผ่นขวา: ลากเล็ง/ยิง · ปุ่มกลิ้ง/สกิล/ยาแยก · PC: WASD+Shift, เมาส์, Space, 1 2, 9';
     m.append(go, stress, hint);
   }
   function startGame() {
@@ -405,7 +405,18 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
 
 // ---------- service worker ----------
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register(`sw.js?v=${encodeURIComponent(BUILD)}`).catch((e) => logError(`SW: ${e}`));
+  navigator.serviceWorker.register(`sw.js?v=${encodeURIComponent(BUILD)}`, { updateViaCache: 'none' }).catch((e) => logError(`SW: ${e}`));
+  // กลับมาที่แอป (หน้าจอโฮม) → เช็กว่ามี build ใหม่ไหม ถ้ามีให้โหลดใหม่เมื่อยังไม่อยู่ในแมตช์
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
+  setTimeout(checkUpdate, 3000);
+}
+async function checkUpdate() {
+  try {
+    const html = await fetch(location.pathname, { cache: 'no-store' }).then((r) => r.text());
+    const cur = document.querySelector('script[type=module][src]')?.getAttribute('src') ?? '';
+    const m = /src="([^"]*index-[^"]+\.js)"/.exec(html);
+    if (m && cur && !cur.endsWith(m[1]!.replace(/^\.?\//, '')) && !document.querySelector('#matchHud')) location.reload();
+  } catch { /* ออฟไลน์ */ }
 }
 async function clearCaches() {
   try {
