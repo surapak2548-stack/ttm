@@ -70,6 +70,8 @@ function boot(gl: WebGL2RenderingContext) {
   let iso = localGet('iso') !== '0';
   let dprOverride = Number(localGet('dpr') || 0);
   const stats = new FrameStats(1000);
+  const workStats = new FrameStats(1000);
+  let gateWork: number[] = [];
   const auto = new AutoTier(userCap, userCap, tierMode === 'auto');
   let gate: GateRun | null = null;
 
@@ -145,6 +147,7 @@ function boot(gl: WebGL2RenderingContext) {
   function startGate() {
     const t = scene.tier;
     tierMode = t; auto.enabled = false;
+    gateWork = [];
     gate = new GateRun(qs.has('gateMinutes') ? Number(qs.get('gateMinutes')) * 60_000 : 20 * 60_000, t);
     gatePanel.classList.remove('open');
     gateBtn.textContent = 'กำลังวัดด่าน A…';
@@ -159,6 +162,7 @@ function boot(gl: WebGL2RenderingContext) {
       `เวลา ${(g.elapsedMs / 60000).toFixed(1)} นาที · ${g.blocks.length} ช่วง × 1,000 เฟรม`,
       `แย่สุดต่อช่วง: >20ms ${w.over20} (เกณฑ์ ≤${GATE.over20}) · >33ms ${w.over33} (เกณฑ์ ≤${GATE.over33}) · ช่วงที่ตก ${g.failedBlocks()}`,
       `instance ${renderer.stats.instances} · draw call ${renderer.stats.drawCalls} · หญ้า ${scene.grassCount}`,
+      `JS ต่อเฟรม p50 ${percentile(gateWork, 50).toFixed(1)} · p90 ${percentile(gateWork, 90).toFixed(1)} · p99 ${percentile(gateWork, 99).toFixed(1)} ms`,
       g.invalid.length ? `ใช้ไม่ได้เพราะ: ${[...new Set(g.invalid)].join(', ')}` : '',
       'รายนาที (fps / p90 ms):',
       g.minutes.map((m) => `${m.minute}: ${m.fps.toFixed(1)} / ${m.p90.toFixed(1)}`).join('  '),
@@ -225,6 +229,7 @@ function boot(gl: WebGL2RenderingContext) {
 
   // ---------- loop ----------
   let last = 0;
+  let lastWork = 0;
   let acc = 0;
   let lastOverlay = 0;
   const STEP = 1 / 60;
@@ -239,8 +244,9 @@ function boot(gl: WebGL2RenderingContext) {
       gate.push(dtMs, scene.tier);
       if (gate.done) finishGate(gate);
     }
-    const nt = auto.push(dtMs);
+    const nt = auto.push(dtMs, lastWork);
     if (nt && tierMode === 'auto' && !gate) { scene.setTier(nt); resize(); }
+    const w0 = performance.now();
 
     acc += dtMs / 1000;
     let ticks = 0;
@@ -252,6 +258,10 @@ function boot(gl: WebGL2RenderingContext) {
     const fp = scene.frameParams(camera, v, { w: canvas.width / v.x + 2, h: canvas.height / v.y + 2 }, ticks);
     if (trampleCheck >= 0) fp.stamps = [];
     renderer.frame(fp);
+    // เวลา JS ต่อเฟรม (sim + เตรียม buffer + ส่งคำสั่ง GL) — iOS ไม่มี timer query จึงวัด GPU ตรงๆ ไม่ได้
+    lastWork = performance.now() - w0;
+    workStats.push(lastWork);
+    if (gate) gateWork.push(lastWork);
     if (trampleCheck >= 0 && scene.ticks >= trampleCheck) {
       const px = renderer.readTrample();
       let max = 0;
@@ -280,7 +290,7 @@ function boot(gl: WebGL2RenderingContext) {
       `fps <span class="${cls(fps < 50, fps < 58)}">${fps.toFixed(1)}</span>  ms p50 ${p50.toFixed(1)} p90 <span class="${cls(p90 > 20, p90 > 15.5)}">${p90.toFixed(1)}</span>\n` +
       `ใน ${stats.filled} เฟรม: >20ms <span class="${cls(o20 > GATE.over20, o20 > GATE.over20 / 2)}">${o20}</span>  >33ms <span class="${cls(o33 > GATE.over33, o33 > 0)}">${o33}</span>\n` +
       `ระดับ ${scene.tier}${tierMode === 'auto' ? ' (auto)' : ''} · DPR ${dpr} · ${canvas.width}×${canvas.height}\n` +
-      `instance ${renderer.stats.instances} · draw ${renderer.stats.drawCalls}\n` +
+      `instance ${renderer.stats.instances} · draw ${renderer.stats.drawCalls} · JS p90 ${percentile(workStats.last(180), 90).toFixed(1)} ms\n` +
       `build ${BUILD} · WebGL2` + lp + g;
     const h = hist.getContext('2d')!;
     h.clearRect(0, 0, hist.width, hist.height);

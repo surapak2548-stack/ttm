@@ -79,27 +79,47 @@ export class GateRun {
 export type TierName = 'high' | 'medium' | 'low';
 export const TIER_ORDER: TierName[] = ['low', 'medium', 'high'];
 
-/** p90 > 15.5 ms ติดกัน 3 วิ → ลด 1 ระดับ · p90 < 11 ms ติดกัน 20 วิ → เพิ่ม 1 ระดับ (ไม่เกินเพดานผู้ใช้) */
+/**
+ * ปรับระดับอัตโนมัติ (decisions.md D11)
+ * เดิมใช้ "p90 ของช่วงห่าง rAF > 15.5 ms" แต่ช่วงห่าง rAF ถูกล็อกที่ vsync 16.7 ms เสมอ
+ * (ผลด่าน A จริงบน iPhone 16: p90 = 17.0 ms ที่ 60.1 fps) → ระดับตกลง low ทุกครั้งทั้งที่ไม่กระตุก
+ * กติกาใหม่วัด "เฟรมที่หลุด vsync" แทน:
+ *  • ลด 1 ระดับ: ใน 3 วิล่าสุด เฟรม > 20 ms เกิน 3%
+ *  • เพิ่ม 1 ระดับ: 20 วิติดกัน เฟรม > 20 ms ≤ 0.5% และเวลา JS ต่อเฟรม p90 < 6 ms (ไม่เกินเพดานผู้ใช้)
+ *  • ระดับที่เพิ่งถูกลดมา ห้ามกลับขึ้นไป 5 นาที (กันแกว่ง) · ช่วง Low Power (~30fps) ไม่ปรับ
+ */
 export class AutoTier {
-  private badMs = 0;
+  private dts: number[] = [];
+  private work: number[] = [];
+  private sinceChange = 0;
   private goodMs = 0;
-  private window: number[] = [];
+  private blocked: { tier: TierName; untilMs: number } | null = null;
+  private clock = 0;
   constructor(public tier: TierName, public cap: TierName = 'high', public enabled = true) {}
-  push(dtMs: number): TierName | null {
+  push(dtMs: number, workMs = 0): TierName | null {
+    this.clock += dtMs;
     if (!this.enabled) return null;
-    this.window.push(dtMs);
-    if (this.window.length > 30) this.window.shift();
-    if (this.window.length < 30) return null;
-    const p90 = percentile(this.window, 90);
-    if (p90 > 15.5) { this.badMs += dtMs; this.goodMs = 0; } else if (p90 < 11) { this.goodMs += dtMs; this.badMs = 0; } else { this.badMs = 0; this.goodMs = 0; }
+    this.sinceChange += dtMs;
+    this.dts.push(dtMs);
+    this.work.push(workMs);
+    if (this.dts.length > 180) { this.dts.shift(); this.work.shift(); }
+    if (this.dts.length < 180) return null;
+    if (looksLikeLowPower(this.dts)) { this.goodMs = 0; return null; }
+    const missed = this.dts.filter((d) => d > 20).length / this.dts.length;
     const idx = TIER_ORDER.indexOf(this.tier);
-    if (this.badMs >= 3000 && idx > 0) return this.change(TIER_ORDER[idx - 1]!);
-    if (this.goodMs >= 20_000 && idx < TIER_ORDER.indexOf(this.cap)) return this.change(TIER_ORDER[idx + 1]!);
+    if (missed > 0.03 && this.sinceChange >= 3000 && idx > 0) {
+      this.blocked = { tier: this.tier, untilMs: this.clock + 5 * 60_000 };
+      return this.change(TIER_ORDER[idx - 1]!);
+    }
+    this.goodMs = missed <= 0.005 && percentile(this.work, 90) < 6 ? this.goodMs + dtMs : 0;
+    const up = TIER_ORDER[idx + 1];
+    if (this.goodMs >= 20_000 && up && idx < TIER_ORDER.indexOf(this.cap) && !(this.blocked?.tier === up && this.clock < this.blocked.untilMs))
+      return this.change(up);
     return null;
   }
   private change(t: TierName): TierName {
     this.tier = t;
-    this.badMs = 0; this.goodMs = 0; this.window = [];
+    this.goodMs = 0; this.sinceChange = 0; this.dts = []; this.work = [];
     return t;
   }
 }

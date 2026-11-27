@@ -28,17 +28,34 @@ describe('ด่าน A', () => {
 });
 
 describe('ระดับคุณภาพอัตโนมัติ', () => {
-  it('p90 > 15.5 ms ติด 3 วิ → ลด, p90 < 11 ms ติด 20 วิ → เพิ่ม ไม่เกินเพดาน', () => {
+  it('ผลด่าน A จริง (60.1 fps, p90 17.0 ms ตาม vsync) ต้องไม่ถูกลดระดับ', () => {
+    const a = new AutoTier('high');
+    for (let i = 0; i < 20 * 60 * 60; i++) expect(a.push(i % 3 === 0 ? 17.0 : 16.6, 4)).toBeNull();
+    expect(a.tier).toBe('high');
+  });
+  it('เฟรมหลุด vsync > 3% ใน 3 วิ → ลด 1 ระดับ', () => {
     const a = new AutoTier('high');
     let t = null;
-    for (let i = 0; i < 400 && !t; i++) t = a.push(20);
+    for (let i = 0; i < 600 && !t; i++) t = a.push(i % 10 === 0 ? 33.3 : 16.7, 9);
     expect(t).toBe('medium');
-    t = null;
-    let ms = 0;
-    for (let i = 0; i < 5000 && !t; i++) { t = a.push(8); ms += 8; }
+  });
+  it('ลื่น 20 วิ + JS < 6 ms → เพิ่มระดับ แต่ห้ามกลับขึ้นระดับที่เพิ่งตก 5 นาที และไม่เกินเพดาน', () => {
+    const a = new AutoTier('medium', 'high');
+    let t = null;
+    for (let i = 0; i < 3000 && !t; i++) t = a.push(16.7, 3);
     expect(t).toBe('high');
-    expect(ms).toBeGreaterThanOrEqual(20_000);
-    for (let i = 0; i < 5000; i++) expect(a.push(8)).toBeNull();
+    for (let i = 0; i < 600 && t === 'high'; i++) t = a.push(i % 5 === 0 ? 34 : 16.7, 3) ?? 'high';
+    expect(t).toBe('medium');
+    let up = null;
+    for (let i = 0; i < 60 * 60 * 4 && !up; i++) up = a.push(16.7, 3); // 4 นาที
+    expect(up).toBeNull();
+    for (let i = 0; i < 60 * 60 * 2 && !up; i++) up = a.push(16.7, 3);
+    expect(up).toBe('high');
+    for (let i = 0; i < 5000; i++) expect(a.push(16.7, 3)).toBeNull();
+  });
+  it('ไม่เพิ่มระดับถ้าเวลา JS สูง (อาจตกเมื่อเพิ่มงาน)', () => {
+    const a = new AutoTier('low', 'high');
+    for (let i = 0; i < 3000; i++) expect(a.push(16.7, 9)).toBeNull();
   });
   it('ตรวจ Low Power Mode (~30fps)', () => {
     expect(looksLikeLowPower(Array(200).fill(33.3))).toBe(true);
