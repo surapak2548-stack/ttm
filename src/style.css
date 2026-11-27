@@ -106,3 +106,34 @@ button.primary { border-color: var(--warn); color: var(--warn); }
   position: fixed; inset: 0; padding: 24px; overflow: auto; white-space: pre-wrap;
   background: var(--bg); color: var(--fg); font-size: 14px;
 }
+
+/* ---------- ปุ่มควบคุม (M2) ---------- */
+.ctl { box-sizing: border-box; color: #d7dde6; font-weight: 600; text-shadow: 0 1px 2px #000; }
+.ctl.roll { border: 2px solid rgba(255, 179, 71, 0.75); background: rgba(40, 28, 12, 0.35); }
+.ctl.skill { border: 2px solid rgba(159, 180, 216, 0.7); background: conic-gradient(rgba(0,0,0,0.65) var(--cd, 0deg), rgba(18, 26, 38, 0.35) 0); }
+.ctl.skill.nomana { color: #7d8a99; border-color: rgba(125, 138, 153, 0.6); }
+.ctl.item { border: 2px solid rgba(127, 209, 139, 0.6); background: rgba(12, 30, 18, 0.35); }
+.ctl.item.empty { color: #7d8a99; border-color: rgba(125, 138, 153, 0.4); }
+.ctl.locked { border: 1px dashed rgba(125, 138, 153, 0.45); color: #5d6876; background: transparent; }
+.ctl.joy { border: 2px solid rgba(207, 216, 227, 0.35); background: rgba(207, 216, 227, 0.05); }
+.ctl.joy.running { border-color: rgba(255, 138, 61, 0.85); }
+.ctl.aim { border: 2px solid rgba(255, 107, 90, 0.4); background: rgba(255, 107, 90, 0.05); }
+.ctl.knob { background: rgba(207, 216, 227, 0.55); }
+.ctl.aimknob { background: rgba(255, 107, 90, 0.7); }
+.ctl.pulse { animation: pulse 0.25s ease-out; }
+@keyframes pulse { from { transform: scale(1.18); filter: brightness(1.6); } to { transform: scale(1); } }
+
+/* ---------- HUD แมตช์ ---------- */
+#matchHud { position: fixed; left: 0; right: 0; top: calc(env(safe-area-inset-top) + 4px); display: flex; justify-content: center; gap: 10px; pointer-events: none; z-index: 1; }
+.bars { background: rgba(8, 12, 18, 0.7); border: 1px solid #253141; border-radius: 6px; padding: 4px 6px; min-width: 130px; }
+.bar { height: 6px; border-radius: 3px; background: #1d2633; margin: 2px 0; overflow: hidden; }
+.bar > i { display: block; height: 100%; }
+.bar.hp > i { background: #e0605a; } .bar.mp > i { background: #6f9be8; } .bar.st > i { background: #d6c066; }
+.bars .row { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; }
+#menu { left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(340px, calc(100vw - 32px)); z-index: 5; }
+#menu h2 { margin: 0 0 6px; font-size: 15px; }
+#menu .opts { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+#menu .opts button.on { border-color: var(--warn); color: var(--warn); }
+#training { left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top) + 64px); white-space: pre; z-index: 1; }
+#buttons.ingame { top: calc(env(safe-area-inset-top) + 64px); flex-direction: row; flex-wrap: wrap; max-width: 220px; opacity: 0.75; }
+#buttons.ingame button { min-height: 30px; padding: 4px 8px; font-size: 11px; }

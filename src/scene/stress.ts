@@ -23,6 +23,7 @@ interface Actor {
   x: number; y: number; vx: number; vy: number; face: number;
   sprite: SpriteEntry; light: { kind: 'lantern' | 'lens'; r: number; i: number };
   anim: Anim; animT: number;
+  visible: boolean; flash: number;
   /** ค่าเฉลี่ยความสว่างของสีกลิฟตัวละครในเฟรมล่าสุด (ใช้วัด contrast ด่าน B) */
   glyphLum: number;
   pathT: number; pathA: number; pathB: number; controlled: boolean; tx: number; ty: number;
@@ -45,6 +46,8 @@ export class StressScene {
   shadowsOn = true;
   particlesOn = true;
   frozen = false;
+  /** ชั้นเสริมของโหมดเล่นจริง (กระสุน เขตเตือน ตัวเลขดาเมจ) */
+  overlay: { lights(): Light[]; stamps(): { x: number; y: number; r: number; s: number }[]; draw(s: StressScene): void } | null = null;
   showcase = false;
   private showT = 0;
   actors: Actor[];
@@ -64,7 +67,7 @@ export class StressScene {
     this.map = parseMap();
     const get = (k: string) => { const s = sprites.get(k); if (!s) throw new Error(`ไม่มีสไปรต์ ${k} ใน sprites.bin`); return s; };
     const mkActor = (x: number, y: number, key: string, light: Actor['light'], pathT: number, a: number, b: number): Actor =>
-      ({ x, y, vx: 0, vy: 0, face: 0, sprite: get(key), light, anim: 'idle', animT: 0, glyphLum: 0, pathT, pathA: a, pathB: b, controlled: false, tx: 0, ty: 0 });
+      ({ x, y, vx: 0, vy: 0, face: 0, sprite: get(key), light, anim: 'idle', animT: 0, glyphLum: 0, visible: true, flash: 0, pathT, pathA: a, pathB: b, controlled: false, tx: 0, ty: 0 });
     this.actors = [
       mkActor(this.map.spawnP.x, this.map.spawnP.y, 'char:lanternBearer', { kind: 'lantern', r: 7, i: 1.3 }, 0, 0.11, 0.07),
       mkActor(this.map.spawnB.x, this.map.spawnB.y, 'char:gasmask', { kind: 'lens', r: 3.5, i: 0.7 }, 2.1, 0.09, 0.13),
@@ -134,6 +137,11 @@ export class StressScene {
     this.r.setGrass(buf.slice(0, n * 16), n);
   }
 
+  /** วาดกลิฟเพิ่ม (ใช้โดย overlay ของโหมดเล่น) */
+  addGlyph(layer: 'world' | 'parts', x: number, y: number, w: number, h: number, ch: string, lit: number, c: [number, number, number, number]) {
+    this.glyph(layer === 'world' ? this.world : this.parts, x, y, w, h, this.G(ch), lit, c);
+  }
+
   private glyph(b: GlyphBatch, x: number, y: number, w: number, h: number, g: number, lit: number, c: [number, number, number, number]) {
     const o = b.count * GLYPH_FLOATS;
     if (o + GLYPH_FLOATS > b.data.length) return;
@@ -200,6 +208,12 @@ export class StressScene {
   setTarget(i: number, x: number, y: number, on: boolean) {
     const a = this.actors[i]!;
     a.controlled = on; a.tx = x; a.ty = y;
+  }
+
+  /** โหมดเล่น: ตัวละครถูกขับโดย sim ของแมตช์ ฉากเดินแค่เวลา (ลม/particle/รอยเหยียบ) */
+  advance(dt: number, ticks: number) {
+    this.time += dt;
+    this.ticks += ticks;
   }
 
   /** sim 60 Hz คงที่ */
@@ -272,6 +286,7 @@ export class StressScene {
     }
     for (const o of this.map.obstacles) if (o.kind === 'hearse') lights.push({ x: o.x + 0.2, y: o.y + o.h + 0.6, r: 5, i: 0.45 + 0.3 * (Math.sin(this.time * 7) > 0.6 ? 1 : 0), col: [0.8, 0.9, 1] });
     for (const a of this.actors) lights.push({ x: a.x - 0.9, y: a.y + 0.2, r: a.light.r, i: a.light.i, col: a.light.kind === 'lantern' ? P.lantern : P.lens });
+    if (this.overlay) lights.push(...this.overlay.lights());
 
     // world: ที่กำบัง + ตัวละคร เรียงตามขอบล่าง (y)
     this.world.count = 0;
@@ -288,6 +303,7 @@ export class StressScene {
 
     // particle + หมอกต่ำ
     this.parts.count = 0;
+    this.overlay?.draw(this);
     const x0 = cam.x - viewUnits.w / 2, y0 = cam.y - viewUnits.h / 2;
     const wrap = (v: number, a: number, w: number) => a + ((((v - a) % w) + w) % w);
     if (this.particlesOn) {
@@ -313,7 +329,8 @@ export class StressScene {
       }
     }
 
-    const stamps = this.actors.map((a) => ({ x: a.x, y: a.y, r: 1.0, s: Math.hypot(a.vx, a.vy) > 0.5 ? 1 : 0.6 }));
+    const stamps = this.actors.filter((a) => a.visible).map((a) => ({ x: a.x, y: a.y, r: 1.0, s: Math.hypot(a.vx, a.vy) > 0.5 ? 1 : 0.6 }));
+    if (this.overlay) stamps.push(...this.overlay.stamps());
     return {
       cam, pxPerUnit, time: this.time, wind: this.wind, ambient: P.ambient, lights, shadowsOn: this.shadowsOn,
       ticks: frameTicks * T.trampleEvery, stamps, updateTrample: T.trampleEvery === 1 || this.ticks % T.trampleEvery === 0,
@@ -323,6 +340,7 @@ export class StressScene {
 
   /** ลงแสงต่อไมโครเซลล์: ambient + จันทร์ (n·L) + แสงจุด → เลือกกลิฟจาก ramp ความหนาแน่น */
   private drawActor(a: Actor, lights: Light[], fullShadow: boolean) {
+    if (!a.visible) return;
     const P = this.palette;
     const sv = shadowVec(P);
     const md = moonDir(P);
@@ -363,7 +381,8 @@ export class StressScene {
       // ความหนาแน่นตัวอักษร = ทิศแสง (จันทร์ + แสงจุด) → ด้านมืดเป็นตัวบาง ด้านสว่างเป็นตัวทึบ (สียังสว่างพอให้อ่านออก)
       const L = Math.min(1, 0.55 + ndl * 0.45 + rim * 0.35 + pl * 0.6);
       const g = this.G(RAMP[Math.min(RAMP.length - 1, 2 + Math.floor(L * (RAMP.length - 2.01)))]!);
-      const col: [number, number, number, number] = [Math.min(1, m[0] * (0.95 + lr * 1.5)), Math.min(1, m[1] * (0.95 + lg * 1.5)), Math.min(1, m[2] * (0.95 + lb * 1.5)), 1];
+      const fl = a.flash > 0 ? 0.6 : 0; // แฟลชตอนโดนยิง
+      const col: [number, number, number, number] = [Math.min(1, m[0] * (0.95 + lr * 1.5) + fl), Math.min(1, m[1] * (0.95 + lg * 1.5) + fl * 0.4), Math.min(1, m[2] * (0.95 + lb * 1.5) + fl * 0.3), 1];
       this.glyph(this.world, a.x + sx, a.y + sy, a.sprite.grid.pw * GLYPH_OVERLAP, a.sprite.grid.ph * GLYPH_OVERLAP, g, 0, col);
       lumSum += luminance01(col[0], col[1], col[2]); lumN++;
       if (fullShadow && c.h > 0.2 && (c.ix + c.iy) % 2 === 0) pushShadow(wx + sv.x * c.h, wy + sv.y * c.h, 0.36, 0.85);

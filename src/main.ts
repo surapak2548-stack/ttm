@@ -5,6 +5,8 @@ import { Renderer } from './render/renderer';
 import { StressScene, TIERS, type Tier } from './scene/stress';
 import { AutoTier, FrameStats, GATE, GateRun, looksLikeLowPower, percentile } from './debug/perf';
 import { VISIBLE_COLS } from './sim/units';
+import { Game, type Mode } from './game/game';
+import type { WeaponBase } from './data/combat';
 import { decodeSprites, type SpriteEntry } from './render/spriteBin';
 import { CONTRAST, measure, type ContrastResult } from './debug/contrast';
 
@@ -90,7 +92,7 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
     scene.setTier(tierMode === 'auto' ? (prevTier ?? auto.tier) : tierMode);
   }
   try { init(); } catch (e) { logError(String((e as Error).stack ?? e)); return; }
-  (window as unknown as { __ttm: unknown }).__ttm = { get scene() { return scene; }, get renderer() { return renderer; }, get camera() { return camera; }, snap() { const p = scene.actors[0]!; camera = { x: p.x, y: p.y }; } };
+  (window as unknown as { __ttm: unknown }).__ttm = { get scene() { return scene; }, get renderer() { return renderer; }, get camera() { return camera; }, get game() { return game; }, snap() { const p = scene.actors[0]!; camera = { x: p.x, y: p.y }; } };
 
   // ---------- ขนาด canvas ----------
   const tablet = () => Math.min(innerWidth, innerHeight) >= 700;
@@ -126,8 +128,8 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
     const dpr = canvas.width / r.width;
     return { x: camera.x + ((cx - r.left) * dpr - canvas.width / 2) / v.x, y: camera.y + ((cy - r.top) * dpr - canvas.height / 2) / v.y };
   };
-  canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); const w = toWorld(e.clientX, e.clientY); scene.setTarget(0, w.x, w.y, true); });
-  canvas.addEventListener('pointermove', (e) => { if (e.buttons || e.pointerType === 'touch') { const w = toWorld(e.clientX, e.clientY); if (scene.actors[0]!.controlled) scene.setTarget(0, w.x, w.y, true); } });
+  canvas.addEventListener('pointerdown', (e) => { if (game) return; canvas.setPointerCapture(e.pointerId); const w = toWorld(e.clientX, e.clientY); scene.setTarget(0, w.x, w.y, true); });
+  canvas.addEventListener('pointermove', (e) => { if (game) return; if (e.buttons || e.pointerType === 'touch') { const w = toWorld(e.clientX, e.clientY); if (scene.actors[0]!.controlled) scene.setTarget(0, w.x, w.y, true); } });
   const release = () => scene.setTarget(0, 0, 0, false);
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
@@ -151,6 +153,47 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
   const lab = el('div', 'panel', 'lab');
   const gatePanel = el('div', 'panel', 'gate');
   buildLab();
+
+  // ---------- โหมดเล่น (M2) ----------
+  let game: Game | null = null;
+  const menuSel = { mode: (localGet('mode') as Mode) || 'duel', weapon: (localGet('weapon') as WeaponBase) || 'pistol', s: Number(localGet('botS') || 0.5) };
+  function showMenu() {
+    const m = el('div', 'panel', 'menu');
+    const group = (title: string, opts: [string, string | number][], get: () => string | number, set: (v: string) => void) => {
+      const h = document.createElement('div'); h.textContent = title;
+      const box = document.createElement('div'); box.className = 'opts';
+      for (const [label, v] of opts) {
+        const b = button(label, () => { set(String(v)); [...box.children].forEach((c) => c.classList.remove('on')); b.classList.add('on'); });
+        if (String(get()) === String(v)) b.classList.add('on');
+        box.append(b);
+      }
+      m.append(h, box);
+    };
+    const t = document.createElement('h2'); t.textContent = 'สุสานหญ้ากลืน · ทดสอบ M2'; m.append(t);
+    group('โหมด', [['ดวลบอต', 'duel'], ['สนามฝึก (ด่าน C)', 'training']], () => menuSel.mode, (v) => { menuSel.mode = v as Mode; localSet('mode', v); });
+    group('อาวุธ', [['ปืนพก', 'pistol'], ['ไม้เท้าเวท', 'staff'], ['ลูกซอง', 'shotgun']], () => menuSel.weapon, (v) => { menuSel.weapon = v as WeaponBase; localSet('weapon', v); });
+    group('บอต', [['ง่าย', 0.25], ['กลาง', 0.5], ['ยาก', 0.75]], () => menuSel.s, (v) => { menuSel.s = Number(v); localSet('botS', v); });
+    const go = button('เริ่ม', () => { m.remove(); startGame(); });
+    go.className = 'primary';
+    const stress = button('ด่าน A (ฉากเครียด)', () => { location.search = '?scene=stress'; });
+    const hint = document.createElement('div');
+    hint.style.cssText = 'margin-top:8px;color:var(--dim);white-space:normal';
+    hint.textContent = 'จอยซ้าย: ลากสั้นเดิน ลากยาววิ่ง · แผ่นขวา: ลากเล็ง/ยิง · ปุ่มกลิ้ง/สกิล/ยาแยก · PC: WASD+Shift, เมาส์, Space, 1 2, 9';
+    m.append(go, stress, hint);
+  }
+  function startGame() {
+    const W: WeaponBase[] = ['pistol', 'staff', 'shotgun'];
+    const seed = Math.floor(Math.random() * 1e9);
+    game = new Game(scene, hud, tablet() ? 'tablet' : 'phone', { mode: menuSel.mode, weapon: menuSel.weapon, botWeapon: W[seed % 3]!, s: menuSel.s, seed, level: 10 });
+    game.onExit = () => { game?.destroy(); game = null; exitBtn.remove(); buttons.classList.remove('ingame'); showMenu(); };
+    gateBtn.style.display = 'none';
+    buttons.append(exitBtn);
+    overlay.hidden = true; // ไม่บัง HUD แมตช์ (เปิดได้จากปุ่ม)
+    buttons.classList.add('ingame');
+    if (!qs.has('zoom')) zoom = 1.35; // ตัวละครใหญ่ขึ้นในโหมดเล่น
+  }
+  const exitBtn = button('ออกจากแมตช์', () => game?.onExit?.());
+  if (qs.get('scene') !== 'stress') { showMenu(); gateBtn.style.display = 'none'; } else gateBtn.style.display = '';
 
   function startGate() {
     const t = scene.tier;
@@ -293,13 +336,22 @@ function boot(gl: WebGL2RenderingContext, sprites: Map<string, SpriteEntry>) {
     if (nt && tierMode === 'auto' && !gate) { scene.setTier(nt); resize(); }
     const w0 = performance.now();
 
-    acc += dtMs / 1000;
     let ticks = 0;
-    while (acc >= STEP && ticks < 8) { scene.step(STEP); acc -= STEP; ticks++; }
-    const p = scene.actors[0]!;
-    camera = { x: camera.x + (p.x - camera.x) * 0.12, y: camera.y + (p.y - camera.y) * 0.12 };
     resize();
     const v = view();
+    if (game) {
+      const dprNow = canvas.width / canvas.clientWidth;
+      const toScreen = (x: number, y: number) => ({ x: ((x - camera.x) * v.x + canvas.width / 2) / dprNow, y: ((y - camera.y) * v.y + canvas.height / 2) / dprNow });
+      ticks = game.update(dtMs, toScreen);
+      scene.advance(dtMs / 1000, ticks);
+      const c = game.camera(canvas.height / v.y);
+      camera = { x: camera.x + (c.x - camera.x) * 0.2, y: camera.y + (c.y - camera.y) * 0.2 };
+    } else {
+      acc += dtMs / 1000;
+      while (acc >= STEP && ticks < 8) { scene.step(STEP); acc -= STEP; ticks++; }
+      const p = scene.actors[0]!;
+      camera = { x: camera.x + (p.x - camera.x) * 0.12, y: camera.y + (p.y - camera.y) * 0.12 };
+    }
     const fp = scene.frameParams(camera, v, { w: canvas.width / v.x + 2, h: canvas.height / v.y + 2 }, ticks);
     if (trampleCheck >= 0) fp.stamps = [];
     renderer.frame(fp);

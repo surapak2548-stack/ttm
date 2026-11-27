@@ -14,7 +14,9 @@ export const SOLID = ['∩', '▓', '▒', '░', '█', '†', '╫', '┼', '�
 /** ช่องพิเศษ: วงเบลอสำหรับเงา (ไม่ใช่ตัวอักษร) */
 export const BLOB = '\u0000blob';
 
-const ALL = [...new Set([...RAMP, ...GRASS, ...GROUND, ...SOLID, 'A', 'B', 'C', BLOB])];
+/** ตัวเลขดาเมจ + กลิฟกระสุน/เขตเตือน */
+export const FX = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '>', '•', '◦', '!', 'x', '^', 'v', '<'];
+const ALL = [...new Set([...RAMP, ...GRASS, ...GROUND, ...SOLID, ...FX, 'A', 'B', 'C', BLOB])];
 
 export interface Atlas {
   canvas: HTMLCanvasElement;
